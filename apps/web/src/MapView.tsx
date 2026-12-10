@@ -875,6 +875,8 @@ async function loadWeatherOverlays(
  * camera position except at the moment of building a share link. */
 export interface MapViewHandle {
   getViewState: () => { chartKind: string | null; center: { lat: number; lon: number }; zoom: number };
+  /** Moves the camera, e.g. to frame a route loaded from Dispatch. */
+  flyTo: (view: { center: { lat: number; lon: number }; zoom: number }) => void;
 }
 
 export const MapView = forwardRef<
@@ -2154,6 +2156,9 @@ export const MapView = forwardRef<
           center: center ? { lat: center.lat, lon: center.lng } : { lat: 40.7769, lon: -73.874 },
           zoom: map?.getZoom() ?? 6,
         };
+      },
+      flyTo: ({ center, zoom }) => {
+        mapRef.current?.flyTo({ center: [center.lon, center.lat], zoom });
       },
     }),
     [visibleChartKinds],

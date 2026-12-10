@@ -13,7 +13,9 @@ import { DEFAULT_PROFILE, FlightPlanning } from "./planning/FlightPlanning";
 import { buildResolvedProcedure, transitionOptions } from "./planning/procedureLookup";
 import type { AircraftProfile, VerticalProfile } from "./planning/wasm";
 import { PlateViewer } from "./PlateViewer";
-import { buildShareUrl, clearSharedPlanFromUrl, hydrateSharedRoute, readSharedPlanFromUrl } from "./share";
+import { buildShareUrl, clearSharedPlanFromUrl, hydrateSharedRoute, readSharedPlanFromLink, readSharedPlanFromUrl } from "./share";
+import type { Ofp } from "./dispatch/api";
+import { DispatchPane } from "./dispatch/DispatchPane";
 import { airspaceInfoHtml, cwaInfoHtml, gairmetInfoHtml, pirepInfoHtml, sigmetInfoHtml } from "./tapInfo";
 import type {
   Airport,
@@ -94,7 +96,7 @@ export default function App() {
   // nginx proxies to ff-api (DESIGN.md §9.5.8), so a route there would
   // break on refresh. Map/Flight Plan were already state for the same
   // kind of reason.
-  const [view, setView] = useState<"map" | "plan" | "aircraft">("map");
+  const [view, setView] = useState<"map" | "plan" | "dispatch" | "aircraft">("map");
   // Which of the map tap tabs is showing, and the data from the most
   // recent tap (airspace/PIREP/AIRMET/SIGMET/CWA features at the point,
   // plus the nearest waypoint/navaid) — airport selection itself is
@@ -291,6 +293,26 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // Dispatch's "Load into Flight Plan": an OFP's EFB link carries the
+  // route in share-link form (ff-dispatch's efb.rs), every fix as an
+  // explicit lat/lon point, so it hydrates like any shared plan. On a
+  // narrow screen the map isn't beside the Dispatch tab, so go to the plan.
+  const loadDispatchIntoPlan = useCallback(
+    async (ofp: Ofp) => {
+      const plan = readSharedPlanFromLink(ofp.files.efb);
+      if (!plan) return false;
+      try {
+        setRoute(await hydrateSharedRoute(plan.route));
+        mapViewRef.current?.flyTo(plan.map);
+        if (!isWide) setView("plan");
+        return true;
+      } catch (err) {
+        console.warn("couldn't load the dispatch route", err);
+        return false;
+      }
+    },
+    [isWide],
+  );
   const expandedMiddle = useMemo(() => {
     const before = (route.sid && route.sid.points[route.sid.points.length - 1]) ?? route.departure;
     const after = route.star?.points[0] ?? route.arrival;
@@ -453,6 +475,9 @@ export default function App() {
           <button className={view === "plan" ? "selected" : ""} onClick={() => setView("plan")}>
             Flight Plan
           </button>
+          <button className={view === "dispatch" ? "selected" : ""} onClick={() => setView("dispatch")}>
+            Dispatch
+          </button>
           <button className={view === "aircraft" ? "selected" : ""} onClick={() => setView("aircraft")}>
             Aircraft
           </button>
@@ -592,6 +617,9 @@ export default function App() {
             {activeTapTab === "cwa" && (
               <TapInfoTab items={mapTap?.cwas ?? []} formatter={cwaInfoHtml} emptyText="No CWA at the last tap." />
             )}
+          </div>
+          <div className="dispatch-pane" style={{ display: view === "dispatch" ? "flex" : "none" }}>
+            <DispatchPane active={view === "dispatch"} onLoadIntoFlightPlan={loadDispatchIntoPlan} />
           </div>
           <div className="aircraft-pane" style={{ display: view === "aircraft" ? "flex" : "none" }}>
             <AircraftManager signedIn={user !== null} onFleetChanged={bumpFleetVersion} />

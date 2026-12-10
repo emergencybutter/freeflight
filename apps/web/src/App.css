@@ -193,11 +193,13 @@
   }
 }
 
-/* Narrow only: the Flight Plan view is full-screen (no map), matching the
-   original phone-first layout. Wide keeps the map visible in both views. */
+/* Narrow only: the Flight Plan and Dispatch views are full-screen (no map),
+   matching the original phone-first layout. Wide keeps the map visible. */
 @media (max-width: 899.98px) {
   .app-layout[data-view="plan"] .workspace-map,
-  .app-layout[data-view="plan"] .workspace-resizer {
+  .app-layout[data-view="plan"] .workspace-resizer,
+  .app-layout[data-view="dispatch"] .workspace-map,
+  .app-layout[data-view="dispatch"] .workspace-resizer {
     display: none;
   }
 }

@@ -46,6 +46,7 @@ async fn main() {
     // Optional (FF_DATABASE_URL); logs and carries on if absent or
     // unreachable — see AppState::connect_accounts.
     state.connect_accounts().await;
+    state.dispatch_ready = init_dispatch(&state);
     spawn_flight_category_refresh(state.clone());
     spawn_winds_aloft_refresh(state.clone());
     spawn_session_sweep(state.clone());
@@ -159,6 +160,27 @@ fn spawn_winds_aloft_refresh(state: AppState) {
             tokio::time::sleep(wait).await;
         }
     });
+}
+
+/// Loads the dispatch (OFP generator) navigation database from
+/// `FF_DISPATCH_DIR`, default `<FF_ETL_DATA_DIR>/dispatch`. Missing data
+/// logs how to build it and leaves `/dispatch` answering 503 — the rest of
+/// the server doesn't depend on it.
+fn init_dispatch(state: &AppState) -> bool {
+    let dir = std::env::var_os("FF_DISPATCH_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| state.data_dir.join("dispatch"));
+    ff_dispatch::set_data_dir(dir.clone());
+    match ff_dispatch::init() {
+        Ok(()) => {
+            tracing::info!("dispatch data loaded from {}", dir.display());
+            true
+        }
+        Err(err) => {
+            tracing::warn!("dispatch disabled: {err}");
+            false
+        }
+    }
 }
 
 /// Drops expired sessions periodically. The old in-memory map swept

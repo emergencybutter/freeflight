@@ -9,6 +9,7 @@ services:
     restart: unless-stopped
     environment:
       - FF_ETL_DATA_DIR=/data
+      - FF_DISPATCH_DIR=/dispatch
       - PORT=8080
     # Secrets (FF_NOTAM_CLIENT_ID/FF_NOTAM_CLIENT_SECRET for the FAA NMS
     # NOTAM proxy) live in a server-only .env — never committed. Optional
@@ -18,6 +19,9 @@ services:
         required: false
     volumes:
       - /containers/freeflight/data:/data:ro
+      # Dispatch's own world-wide nav data plus the OFPs and route cache it
+      # writes, so unlike /data it must be writable.
+      - /containers/freeflight/dispatch:/dispatch
     networks:
       - vya2net
 

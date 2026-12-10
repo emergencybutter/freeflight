@@ -1,0 +1,767 @@
+// The Dispatch tab: airline-style OFPs from ff-api's /dispatch (formerly
+// the standalone "Brief" dispatcher). Plan a flight or let dispatch pick a
+// fun one, then read the fuel/weights, navlog, weather and OFP text,
+// download sim files, or load the route into the Flight Plan tab (which
+// draws it on the map).
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import {
+  DISPATCH_API_DOC_URL,
+  DISPATCH_FETCHER_URL,
+  dispatchOfp,
+  fetchDispatchAircraft,
+  fetchOfp,
+  fetchRecentOfps,
+  fetchThemes,
+  searchDispatchAirports,
+  type DispatchAircraft,
+  type DispatchAirport,
+  type Ofp,
+  type OfpAirport,
+  type RecentOfp,
+} from "./api";
+import "./dispatch.css";
+
+const LS_USER = "ff.dispatch.user";
+const LS_TYPE = "ff.dispatch.type";
+const LS_LAST = "ff.dispatch.lastOfp";
+
+type Mode = "manual" | "auto";
+type ResultView = "summary" | "navlog" | "wx" | "text" | "downloads";
+
+const fmtT = (sec: number | undefined) => {
+  const m = Math.round((sec ?? 0) / 60);
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+};
+const utc = (sec: number | undefined) => new Date((sec ?? 0) * 1000).toISOString().slice(11, 16) + "Z";
+const num = (v: number | undefined | null) => (v == null ? "" : Number(v).toLocaleString("en-US"));
+const fl = (ft: number) => "FL" + String(Math.round(ft / 100)).padStart(3, "0");
+const signed = (v: number) => `${v >= 0 ? "+" : ""}${v}`;
+
+export function DispatchPane({
+  active,
+  onLoadIntoFlightPlan,
+}: {
+  /** Whether the tab is showing — data loads on first show, not at app start. */
+  active: boolean;
+  /** Loads the OFP's route into the Flight Plan tab. Resolves false if it couldn't. */
+  onLoadIntoFlightPlan: (ofp: Ofp) => Promise<boolean>;
+}) {
+  const [started, setStarted] = useState(false);
+  const [aircraft, setAircraft] = useState<DispatchAircraft[]>([]);
+  const [themes, setThemes] = useState<Record<string, string>>({});
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [mode, setMode] = useState<Mode>("manual");
+  const [username, setUsername] = useState(() => localStorage.getItem(LS_USER) ?? "");
+  const [recent, setRecent] = useState<RecentOfp[]>([]);
+  const [ofp, setOfp] = useState<Ofp | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [resultView, setResultView] = useState<ResultView>("summary");
+  const [loadStatus, setLoadStatus] = useState<"idle" | "loading" | "loaded" | "failed">("idle");
+
+  useEffect(() => {
+    if (active && !started) setStarted(true);
+  }, [active, started]);
+
+  useEffect(() => {
+    if (!started) return;
+    Promise.all([fetchDispatchAircraft(), fetchThemes()])
+      .then(([acs, th]) => {
+        setAircraft(acs);
+        setThemes(th);
+      })
+      .catch((e: Error) => setSetupError(e.message));
+    const last = localStorage.getItem(LS_LAST);
+    if (last) fetchOfp(last).then(setOfp).catch(() => localStorage.removeItem(LS_LAST));
+  }, [started]);
+
+  const refreshRecent = (user = username) => {
+    fetchRecentOfps(user.trim())
+      .then(setRecent)
+      .catch(() => setRecent([]));
+  };
+  useEffect(() => {
+    if (started) refreshRecent();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [started]);
+
+  const show = (o: Ofp) => {
+    setOfp(o);
+    setLoadStatus("idle");
+    localStorage.setItem(LS_LAST, o.params.request_id);
+  };
+
+  const run = async (kind: "plan" | "random", params: Record<string, string | number>, msg: string) => {
+    setBusy(msg);
+    setError(null);
+    try {
+      const u = username.trim();
+      show(await dispatchOfp(kind, u ? { ...params, username: u } : params));
+      refreshRecent();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const formParams = (form: HTMLFormElement) => {
+    const p: Record<string, string | number> = {};
+    for (const [k, v] of new FormData(form)) if (String(v).trim() !== "") p[k] = String(v).trim();
+    return p;
+  };
+
+  const submitManual = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const p = formParams(e.currentTarget);
+    if (p.dep_time) p.dep_time = `${p.dep_time}:00Z`;
+    if (p.contpct) p.contpct = Number(p.contpct) / 100;
+    if (p.type) localStorage.setItem(LS_TYPE, String(p.type));
+    run("plan", p, "Fetching real route, weather and winds aloft…");
+  };
+  const submitAuto = (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    run("random", formParams(e.currentTarget), "Rolling the dice… finding a fun flight");
+  };
+
+  const loadIntoPlan = async () => {
+    if (!ofp) return;
+    setLoadStatus("loading");
+    setLoadStatus((await onLoadIntoFlightPlan(ofp)) ? "loaded" : "failed");
+  };
+
+  if (setupError) {
+    return (
+      <div className="dispatch">
+        <div className="panel">
+          <h2>Dispatch</h2>
+          <p className="error">{setupError}</p>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="dispatch">
+      <div className="panel dispatch-form">
+        <div className="dispatch-mode">
+          <button className={mode === "manual" ? "selected" : ""} onClick={() => setMode("manual")}>
+            Plan a flight
+          </button>
+          <button className={mode === "auto" ? "selected" : ""} onClick={() => setMode("auto")}>
+            Surprise me
+          </button>
+        </div>
+        <AirportDatalist />
+        {mode === "manual" ? (
+          <form onSubmit={submitManual} autoComplete="off">
+            <div className="dispatch-row">
+              <Field label="Airline" name="airline" placeholder="BAW" maxLength={3} />
+              <Field label="Flight #" name="fltnum" placeholder="123" maxLength={5} />
+            </div>
+            <div className="dispatch-row">
+              <Field label="Departure" name="orig" placeholder="EGLL" airport required />
+              <Field label="Arrival" name="dest" placeholder="LFPG" airport required />
+            </div>
+            <label>
+              Aircraft
+              <AircraftSelect aircraft={aircraft} defaultValue={localStorage.getItem(LS_TYPE) ?? "A20N"} />
+            </label>
+            <div className="dispatch-row">
+              <label>
+                Departure (UTC)
+                <input
+                  name="dep_time"
+                  type="datetime-local"
+                  defaultValue={new Date(Date.now() + 45 * 60e3).toISOString().slice(0, 16)}
+                />
+              </label>
+              <Field label="Alternate" name="altn" placeholder="AUTO" airport />
+            </div>
+            <details>
+              <summary>Load, fuel &amp; profile</summary>
+              <div className="dispatch-row">
+                <Field label="Passengers" name="pax" placeholder="auto" />
+                <Field label="Cargo" name="cargo" placeholder="auto" />
+              </div>
+              <div className="dispatch-row">
+                <Field label="Cruise FL" name="fl" placeholder="auto (e.g. 350)" />
+                <Field label="Cost index" name="civalue" placeholder="30" />
+              </div>
+              <div className="dispatch-row">
+                <Field label="Contingency %" name="contpct" placeholder="5" />
+                <Field label="Extra fuel" name="addedfuel" placeholder="0" />
+              </div>
+              <div className="dispatch-row">
+                <Field label="Reserve (min)" name="resvrule" placeholder="30" />
+                <label>
+                  Units
+                  <select name="units" defaultValue="KGS">
+                    <option>KGS</option>
+                    <option>LBS</option>
+                  </select>
+                </label>
+              </div>
+              <div className="dispatch-row">
+                <Field label="Dep runway" name="origrwy" placeholder="auto" />
+                <Field label="Arr runway" name="destrwy" placeholder="auto" />
+              </div>
+              <Field label="Registration" name="reg" placeholder="G-EUYA" />
+            </details>
+            <details>
+              <summary>Route</summary>
+              <label>
+                Route
+                <textarea
+                  name="route"
+                  rows={3}
+                  placeholder="Leave empty for a real filed route, or type e.g. MID UL612 LAMSO"
+                />
+              </label>
+              <label>
+                Route source
+                <select name="routesource" defaultValue="auto">
+                  <option value="auto">Real route database, fall back to generator</option>
+                  <option value="generated">Built-in generator only</option>
+                </select>
+              </label>
+            </details>
+            <button type="submit" className="dispatch-go" disabled={busy !== null}>
+              Generate OFP
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={submitAuto} autoComplete="off">
+            <p className="hint">Let dispatch pick a fun flight: a real airline route, an interesting airport, or both.</p>
+            <label>
+              Theme
+              <select name="theme">
+                {Object.entries(themes).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Aircraft
+              <AircraftSelect aircraft={aircraft} allowAny />
+            </label>
+            <Field label="From (optional)" name="orig" placeholder="anywhere" airport />
+            <div className="dispatch-row">
+              <label>
+                Min hours
+                <input name="mindur" type="number" min="0" step="0.5" placeholder="1" />
+              </label>
+              <label>
+                Max hours
+                <input name="maxdur" type="number" min="0.5" step="0.5" placeholder="3" />
+              </label>
+            </div>
+            <button type="submit" className="dispatch-go" disabled={busy !== null}>
+              🎲 Surprise me
+            </button>
+          </form>
+        )}
+        <details className="dispatch-recent">
+          <summary>Pilot ID &amp; recent OFPs</summary>
+          <label>
+            Pilot ID (for the SimBrief-style fetcher)
+            <input
+              value={username}
+              placeholder="username"
+              autoComplete="username"
+              onChange={(e) => setUsername(e.target.value)}
+              onBlur={() => {
+                localStorage.setItem(LS_USER, username.trim());
+                refreshRecent();
+              }}
+            />
+          </label>
+          <ul>
+            {recent.length === 0 && <li className="hint">No flights yet</li>}
+            {recent.map((r) => (
+              <li key={r.id}>
+                <button onClick={() => fetchOfp(r.id).then(show).catch((e: Error) => setError(e.message))}>
+                  <b>
+                    {r.orig}→{r.dest}
+                  </b>{" "}
+                  <span className="hint">
+                    {r.type} · {fmtT(r.ete)}
+                    {r.theme ? ` · ${r.theme}` : ""}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </div>
+
+      <div className="panel dispatch-result">
+        {busy && (
+          <div className="dispatch-busy">
+            <div className="loading-bar" role="progressbar" aria-label="Dispatching" />
+            <p className="hint">{busy}</p>
+          </div>
+        )}
+        {error && <p className="error">{error}</p>}
+        {!ofp && !busy && (
+          <div className="dispatch-empty hint">
+            Plan a flight or press <b>Surprise me</b>.
+            <br />
+            Real routes · live METAR/TAF · forecast winds aloft · fuel &amp; weights · SimBrief-style API
+          </div>
+        )}
+        {ofp && !busy && (
+          <OfpView
+            ofp={ofp}
+            view={resultView}
+            onView={setResultView}
+            loadStatus={loadStatus}
+            onLoadIntoPlan={loadIntoPlan}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  name,
+  placeholder,
+  maxLength,
+  required,
+  airport,
+}: {
+  label: string;
+  name: string;
+  placeholder?: string;
+  maxLength?: number;
+  required?: boolean;
+  airport?: boolean;
+}) {
+  return (
+    <label>
+      {label}
+      <input
+        name={name}
+        placeholder={placeholder}
+        maxLength={maxLength}
+        required={required}
+        list={airport ? "dispatch-airports" : undefined}
+        onInput={airport ? (e) => airportQuery.emit(e.currentTarget.value) : undefined}
+      />
+    </label>
+  );
+}
+
+/** Airport inputs share one datalist, refreshed (debounced) from whichever
+ * one is being typed into. */
+const airportQuery = {
+  listener: null as ((q: string) => void) | null,
+  emit(q: string) {
+    this.listener?.(q);
+  },
+};
+
+function AirportDatalist() {
+  const [options, setOptions] = useState<DispatchAirport[]>([]);
+  const timer = useRef<number>();
+  useEffect(() => {
+    airportQuery.listener = (q) => {
+      window.clearTimeout(timer.current);
+      if (q.trim().length < 2) return;
+      timer.current = window.setTimeout(() => {
+        searchDispatchAirports(q.trim())
+          .then(setOptions)
+          .catch(() => {});
+      }, 180);
+    };
+    return () => {
+      airportQuery.listener = null;
+      window.clearTimeout(timer.current);
+    };
+  }, []);
+  return (
+    <datalist id="dispatch-airports">
+      {options.map((a) => (
+        <option key={a.icao} value={a.icao}>
+          {a.name}
+          {a.city ? `, ${a.city}` : ""} ({a.country})
+        </option>
+      ))}
+    </datalist>
+  );
+}
+
+function AircraftSelect({
+  aircraft,
+  allowAny,
+  defaultValue,
+}: {
+  aircraft: DispatchAircraft[];
+  allowAny?: boolean;
+  defaultValue?: string;
+}) {
+  const groups: [DispatchAircraft["kind"], string][] = [
+    ["jet", "Jets"],
+    ["turboprop", "Turboprops"],
+    ["piston", "Piston"],
+  ];
+  // Keyed on the list so defaultValue applies once the options arrive.
+  return (
+    <select name="type" key={aircraft.length} defaultValue={allowAny ? "" : defaultValue}>
+      {allowAny && <option value="">Any aircraft (dispatch picks)</option>}
+      {groups.map(([kind, label]) => (
+        <optgroup key={kind} label={label}>
+          {aircraft
+            .filter((a) => a.kind === kind)
+            .map((a) => (
+              <option key={a.icao} value={a.icao}>
+                {a.icao} — {a.name}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </select>
+  );
+}
+
+function OfpView({
+  ofp: o,
+  view,
+  onView,
+  loadStatus,
+  onLoadIntoPlan,
+}: {
+  ofp: Ofp;
+  view: ResultView;
+  onView: (v: ResultView) => void;
+  loadStatus: "idle" | "loading" | "loaded" | "failed";
+  onLoadIntoPlan: () => void;
+}) {
+  const g = o.general;
+  const t = o.times;
+  const f = o.fuel;
+  const u = o.params.units.toUpperCase();
+  const routeStr = `${o.origin.icao_code}/${o.origin.plan_rwy ?? ""} ${g.route} ${o.destination.icao_code}/${
+    o.destination.plan_rwy ?? ""
+  }`;
+  const stats: [string, string][] = [
+    ["Block", fmtT(t.sched_block)],
+    ["Air time", fmtT(t.est_time_enroute)],
+    ["Distance", `${num(g.route_distance)} nm`],
+    ["Cruise", `${fl(g.initial_altitude)}${g.final_altitude !== g.initial_altitude ? "→" + g.final_altitude / 100 : ""}`],
+    ["Block fuel", `${num(f.plan_ramp)} ${u.toLowerCase()}`],
+    ["Avg wind", `${signed(g.avg_wind_comp)} kt`],
+    ["Runways", `${o.origin.plan_rwy || "–"} / ${o.destination.plan_rwy || "–"}`],
+    ["Alternate", o.alternate ? o.alternate.icao_code : "—"],
+  ];
+  const tabs: [ResultView, string][] = [
+    ["summary", "Fuel & weights"],
+    ["navlog", "Navlog"],
+    ["wx", "Weather"],
+    ["text", "OFP"],
+    ["downloads", "Downloads & API"],
+  ];
+
+  return (
+    <>
+      {o.fun && (
+        <div className="dispatch-fun">
+          <b>🎲 {o.fun.theme_name}</b> — {o.fun.blurb}
+        </div>
+      )}
+      <div className="dispatch-headline">
+        <div>
+          <div className="dispatch-callsign">{g.callsign}</div>
+          <div className="hint">
+            {o.aircraft.name}
+            {g.airline_name ? ` · ${g.airline_name}` : ""} · {t.date_of_flight}
+          </div>
+        </div>
+        <div className="dispatch-pair">
+          <AirportEnd a={o.origin} time={utc(t.sched_out)} />
+          <span>→</span>
+          <AirportEnd a={o.destination} time={utc(t.sched_in)} />
+        </div>
+      </div>
+      <div className="dispatch-stats">
+        {stats.map(([k, v]) => (
+          <div key={k}>
+            <div className="hint">{k}</div>
+            <div className="dispatch-stat">{v}</div>
+          </div>
+        ))}
+      </div>
+      <div className="dispatch-route">
+        <code>{routeStr}</code>
+        <div className="dispatch-actions">
+          <CopyButton text={routeStr} />
+          <button onClick={onLoadIntoPlan} disabled={loadStatus === "loading"}>
+            {loadStatus === "loading"
+              ? "Loading…"
+              : loadStatus === "loaded"
+                ? "Loaded ✓"
+                : loadStatus === "failed"
+                  ? "Couldn't load route"
+                  : "Load into Flight Plan"}
+          </button>
+        </div>
+      </div>
+      <div className="dispatch-remarks">
+        <div>
+          Route: {o.params.route_source_name}
+          {o.params.route_source_url && (
+            <>
+              {" — "}
+              <a href={o.params.route_source_url} target="_blank" rel="noopener noreferrer">
+                source
+              </a>
+            </>
+          )}{" "}
+          · Winds: {o.params.winds_source}
+        </div>
+        {g.dx_rmk.map((r) => (
+          <div key={r}>{r}</div>
+        ))}
+        {g.warnings.map((r) => (
+          <div key={r} className="dispatch-warn">
+            ⚠ {r}
+          </div>
+        ))}
+      </div>
+
+      <div className="tap-tab-bar dispatch-tabs">
+        {tabs.map(([id, label]) => (
+          <button key={id} className={view === id ? "selected" : ""} onClick={() => onView(id)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {view === "summary" && <FuelWeights o={o} />}
+      {view === "navlog" && <Navlog o={o} />}
+      {view === "wx" && (
+        <>
+          <WxBlock label="Departure" a={o.origin} metar={o.weather.orig_metar} taf={o.weather.orig_taf} />
+          <WxBlock label="Destination" a={o.destination} metar={o.weather.dest_metar} taf={o.weather.dest_taf} />
+          {o.alternate && (
+            <WxBlock label="Alternate" a={o.alternate} metar={o.weather.altn_metar} taf={o.weather.altn_taf} />
+          )}
+        </>
+      )}
+      {view === "text" && <pre className="dispatch-pre">{o.text.plan_text}</pre>}
+      {view === "downloads" && <Downloads o={o} />}
+    </>
+  );
+}
+
+function AirportEnd({ a, time }: { a: OfpAirport; time: string }) {
+  return (
+    <div>
+      <b>{a.icao_code}</b>
+      <div className="hint">{a.name}</div>
+      <div>{time}</div>
+    </div>
+  );
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      onClick={() => {
+        navigator.clipboard.writeText(text).then(() => {
+          setCopied(true);
+          window.setTimeout(() => setCopied(false), 1200);
+        });
+      }}
+    >
+      {copied ? "Copied" : "Copy"}
+    </button>
+  );
+}
+
+function FuelWeights({ o }: { o: Ofp }) {
+  const f = o.fuel;
+  const t = o.times;
+  const w = o.weights;
+  const u = o.params.units.toUpperCase();
+  const fuelRows: [string, number, number | null, boolean?][] = [
+    [`Trip ${o.destination.icao_code}`, f.enroute_burn, t.est_time_enroute],
+    [`Contingency ${Math.round(f.contingency_pct * 100)}%`, f.contingency, t.contfuel_time],
+    [`Alternate ${o.alternate?.icao_code ?? ""}`, f.alternate_burn, t.altn_time],
+    ["Final reserve", f.reserve, t.reserve_time],
+    ["Minimum takeoff", f.min_takeoff, null, true],
+    ["Extra", f.extra, null],
+    ["Takeoff fuel", f.plan_takeoff, t.endurance],
+    ["Taxi", f.taxi, t.taxi_out],
+    ["Block fuel", f.plan_ramp, null, true],
+    ["Landing fuel", f.plan_landing, null],
+  ];
+  const weightRows: [string, number, number?][] = [
+    ["Passengers", w.pax_count],
+    ["Cargo", w.cargo],
+    ["Payload", w.payload],
+    ["Zero fuel", w.est_zfw, w.max_zfw],
+    ["Takeoff", w.est_tow, w.max_tow],
+    ["Landing", w.est_ldw, w.max_ldw],
+  ];
+  return (
+    <>
+      <h3>Fuel plan ({u})</h3>
+      <table className="dispatch-num">
+        <tbody>
+          {fuelRows.map(([k, v, tm, sum]) => (
+            <tr key={k} className={sum ? "dispatch-sum" : ""}>
+              <td>{k}</td>
+              <td>{num(v)}</td>
+              <td>{tm != null ? fmtT(tm) : ""}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>Weights ({u})</h3>
+      <table className="dispatch-num">
+        <thead>
+          <tr>
+            <th />
+            <th>Planned</th>
+            <th>Max</th>
+          </tr>
+        </thead>
+        <tbody>
+          {weightRows.map(([k, est, max]) => (
+            <tr key={k} className={max != null && est > max ? "dispatch-over" : ""}>
+              <td>{k}</td>
+              <td>{num(est)}</td>
+              <td>{num(max)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {w.limited_by && <p className="hint">Payload limited by {w.limited_by}</p>}
+      <h3>Times (UTC)</h3>
+      <table className="dispatch-num">
+        <tbody>
+          <tr>
+            <td>Out / Off</td>
+            <td>{utc(t.sched_out)}</td>
+            <td>{utc(t.sched_off)}</td>
+          </tr>
+          <tr>
+            <td>On / In</td>
+            <td>{utc(t.sched_on)}</td>
+            <td>{utc(t.sched_in)}</td>
+          </tr>
+        </tbody>
+      </table>
+    </>
+  );
+}
+
+function Navlog({ o }: { o: Ofp }) {
+  return (
+    <div className="dispatch-navlog">
+      <table className="dispatch-num">
+        <thead>
+          <tr>
+            {["Via", "Fix", "Alt", "MT", "Wind", "Comp", "OAT", "TAS", "GS", "Leg", "Rem", "ETE", "Fuel rem"].map((h) => (
+              <th key={h}>{h}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {o.navlog.fix.map((x, i) => (
+            <tr key={i} className={x.type === "PSEUDO" ? "dispatch-pseudo" : ""}>
+              <td>{x.via_airway}</td>
+              <td title={x.name}>{x.ident}</td>
+              <td>
+                {x.stage === "CRZ" || x.altitude_feet >= 18000 ? fl(x.altitude_feet) : num(x.altitude_feet)}
+                {x.step_climb_to ? ` ↑${x.step_climb_to}` : ""}
+              </td>
+              <td>{x.track_mag ?? ""}</td>
+              <td>{x.wind_dir != null ? `${String(x.wind_dir).padStart(3, "0")}/${x.wind_spd}` : ""}</td>
+              <td>{x.wind_component != null ? signed(x.wind_component) : ""}</td>
+              <td>{x.oat ?? ""}</td>
+              <td>{x.true_airspeed ?? ""}</td>
+              <td>{x.groundspeed ?? ""}</td>
+              <td>{x.distance}</td>
+              <td>{x.distance_remaining}</td>
+              <td>{fmtT(x.time_total)}</td>
+              <td>{num(x.fuel_plan_onboard)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function WxBlock({ label, a, metar, taf }: { label: string; a: OfpAirport; metar?: string; taf?: string }) {
+  return (
+    <div className="dispatch-wx">
+      <h3>
+        {label} — {a.icao_code} {a.name}
+        {a.flight_category && <span className={`dispatch-cat ${a.flight_category}`}>{a.flight_category}</span>}
+      </h3>
+      <pre className="dispatch-pre">{metar || "METAR not available"}</pre>
+      {taf && <pre className="dispatch-pre">{taf}</pre>}
+      <div className="hint">
+        Planned runway {a.plan_rwy || "–"}
+        {a.rwy_length ? ` · ${num(a.rwy_length)} ft` : ""}
+        {a.rwy_headwind != null ? ` · headwind ${a.rwy_headwind} kt, crosswind ${a.rwy_crosswind} kt` : ""}
+      </div>
+    </div>
+  );
+}
+
+function Downloads({ o }: { o: Ofp }) {
+  const fl = o.files;
+  const user = o.params.user_id;
+  const links: [string, string][] = [
+    ["MSFS / P3D .pln", fl.pln.link],
+    ["X-Plane .fms", fl.fms.link],
+    ["OFP text", fl.text],
+    ["JSON", fl.json],
+    ["XML", fl.xml],
+    ["Route .txt", fl.route.link],
+  ];
+  return (
+    <>
+      <h3>Downloads</h3>
+      <div className="dispatch-links">
+        {links.map(([label, href]) => (
+          <a key={label} href={href} target="_blank" rel="noopener noreferrer">
+            {label}
+          </a>
+        ))}
+      </div>
+      <h3>ATC flight plan</h3>
+      <pre className="dispatch-pre">{o.atc.flightplan_text}</pre>
+      <CopyButton text={o.atc.flightplan_text} />
+      <h3>API</h3>
+      <p className="hint">Fetch this OFP:</p>
+      <pre className="dispatch-pre">GET {fl.json}</pre>
+      {user ? (
+        <>
+          <p className="hint">
+            Latest OFP for <b>{user}</b> (SimBrief-compatible):
+          </p>
+          <pre className="dispatch-pre">
+            GET {DISPATCH_FETCHER_URL}?username={encodeURIComponent(user)}&amp;json=1
+          </pre>
+        </>
+      ) : (
+        <p className="hint">Set a Pilot ID to use the SimBrief-style fetcher endpoint.</p>
+      )}
+      <p className="hint">
+        Full reference:{" "}
+        <a href={DISPATCH_API_DOC_URL} target="_blank" rel="noopener noreferrer">
+          API.md
+        </a>
+      </p>
+    </>
+  );
+}

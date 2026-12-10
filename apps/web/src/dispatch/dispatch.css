@@ -1,0 +1,307 @@
+/* Dispatch tab. Like .planning-layout: one scroll region for the stack,
+   the panels inside keep their content height. */
+.dispatch-pane {
+  flex: 1;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.dispatch {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  background: #1c2333;
+}
+
+.dispatch .panel {
+  border-right: none;
+  background: #0b1220;
+  overflow: visible;
+  flex: 0 0 auto;
+}
+
+.dispatch-mode {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+.dispatch-mode button {
+  text-align: center;
+}
+
+.dispatch-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-bottom: 0.5rem;
+  font-size: 0.8rem;
+  color: #9fb3c8;
+  min-width: 0;
+}
+
+.dispatch-form input,
+.dispatch-form select,
+.dispatch-form textarea {
+  width: 100%;
+  padding: 0.35rem 0.5rem;
+  background: #131a2a;
+  border: 1px solid #232c40;
+  border-radius: 6px;
+  color: #e6edf3;
+  font: inherit;
+  font-size: 0.9rem;
+}
+
+.dispatch-form input:focus,
+.dispatch-form select:focus,
+.dispatch-form textarea:focus {
+  outline: none;
+  border-color: #3d7fc4;
+}
+
+.dispatch-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.dispatch-form details {
+  margin: 0.25rem 0 0.6rem;
+}
+
+.dispatch-form summary {
+  cursor: pointer;
+  font-size: 0.85rem;
+  color: #9fb3c8;
+  margin-bottom: 0.5rem;
+}
+
+.dispatch-go {
+  text-align: center;
+  background: #1d3a5f;
+  border-color: #3d7fc4;
+  font-weight: 600;
+  margin-top: 0.4rem;
+}
+
+.dispatch-recent ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.dispatch-recent li button {
+  font-size: 0.85rem;
+}
+
+.dispatch-busy {
+  padding: 1rem 0;
+}
+
+.dispatch-empty {
+  text-align: center;
+  padding: 2rem 0;
+  line-height: 1.6;
+}
+
+.dispatch-fun {
+  background: #2a2140;
+  border: 1px solid #4b3a75;
+  border-radius: 6px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.9rem;
+}
+
+.dispatch-headline {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.dispatch-callsign {
+  font-size: 1.3rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.dispatch-pair {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: center;
+  font-size: 0.9rem;
+}
+
+.dispatch-pair b {
+  font-size: 1.1rem;
+}
+
+.dispatch-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(6.5rem, 1fr));
+  gap: 0.5rem;
+  margin-bottom: 0.75rem;
+}
+
+.dispatch-stats > div {
+  background: #131a2a;
+  border: 1px solid #232c40;
+  border-radius: 6px;
+  padding: 0.35rem 0.5rem;
+}
+
+.dispatch-stats .hint {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.dispatch-stat {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.dispatch-route code {
+  display: block;
+  padding: 0.5rem;
+  word-break: break-word;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+.dispatch-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.4rem 0 0.75rem;
+}
+
+.dispatch-actions button {
+  width: auto;
+}
+
+.dispatch-actions button:last-child {
+  background: #1d3a5f;
+  border-color: #3d7fc4;
+}
+
+.dispatch-remarks {
+  font-size: 0.8rem;
+  color: #9fb3c8;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin-bottom: 0.75rem;
+}
+
+.dispatch-remarks a {
+  color: #6cb0ff;
+}
+
+.dispatch-warn {
+  color: #f6b94a;
+}
+
+.dispatch-tabs {
+  margin-bottom: 0.5rem;
+}
+
+.dispatch-num td,
+.dispatch-num th {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dispatch-num td:first-child,
+.dispatch-num th:first-child {
+  text-align: left;
+}
+
+.dispatch-sum td {
+  font-weight: 700;
+  border-top: 1px solid #3a4a68;
+}
+
+.dispatch-over td {
+  color: #ff7b72;
+}
+
+.dispatch-navlog {
+  overflow-x: auto;
+}
+
+.dispatch-navlog .dispatch-num td:nth-child(2),
+.dispatch-navlog .dispatch-num th:nth-child(2) {
+  text-align: left;
+  font-weight: 600;
+}
+
+.dispatch-pseudo td {
+  color: #3fb950;
+}
+
+.dispatch-pre {
+  background: #131a2a;
+  border: 1px solid #232c40;
+  border-radius: 6px;
+  padding: 0.5rem;
+  font-size: 0.78rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0.3rem 0;
+}
+
+.dispatch-wx {
+  margin-bottom: 1rem;
+}
+
+.dispatch-cat {
+  margin-left: 0.5rem;
+  padding: 0 0.35rem;
+  border-radius: 4px;
+  font-size: 0.75rem;
+  color: #0b1220;
+}
+
+.dispatch-cat.VFR {
+  background: #3fb950;
+}
+.dispatch-cat.MVFR {
+  background: #4aa3ff;
+}
+.dispatch-cat.IFR {
+  background: #ff7b72;
+}
+.dispatch-cat.LIFR {
+  background: #d2a8ff;
+}
+
+.dispatch-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.dispatch-links a {
+  padding: 0.35rem 0.6rem;
+  background: #131a2a;
+  border: 1px solid #232c40;
+  border-radius: 6px;
+  color: #e6edf3;
+  text-decoration: none;
+  font-size: 0.85rem;
+}
+
+.dispatch-links a:hover {
+  border-color: #3a4a68;
+}

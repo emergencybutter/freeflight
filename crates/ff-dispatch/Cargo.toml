@@ -1,0 +1,25 @@
+[package]
+name = "ff-dispatch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Dispatch: airline-style OFP generator (real routes, live weather, winds aloft, fuel/weights, SimBrief-style API), formerly Brief."
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "ff-dispatch"
+path = "src/main.rs"
+
+[dependencies]
+axum.workspace = true
+tokio = { workspace = true, features = ["net", "fs"] }
+reqwest.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+chrono = { workspace = true, features = ["std"] }
+regex = "1"
+rand = "0.9"
+url = "2"

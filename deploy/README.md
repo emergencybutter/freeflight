@@ -63,6 +63,23 @@ so it and its data live under **one hostname**. nginx splits by path:
 | `/notams` | `ff-api` | NOTAM proxy |
 | `/cycles/latest` | `ff-api` | active cycle manifest |
 | `/health` | `ff-api` | liveness |
+| `/dispatch/*` | `ff-api` | Dispatch tab: OFP generation + SimBrief-style API (`crates/ff-dispatch/docs/API.md`) |
+
+### Dispatch data (one-time setup)
+
+Dispatch uses its own world-wide OurAirports/OpenFlights snapshot, not the
+FAA cycle. Build it once into the writable `/dispatch` volume, then restart:
+
+```bash
+mkdir -p /containers/freeflight/dispatch
+docker compose run --rm ff-api ff-dispatch setup     # add --refresh to re-download
+docker compose restart ff-api
+```
+
+Without it ff-api logs `dispatch disabled` and `/dispatch/*` answers 503;
+everything else is unaffected. `/dispatch` needs adding to nginx's ff-api
+path rule like the prefixes above. Set `FPDB_API_KEY` in `.env` to raise the
+Flight Plan Database rate limit (routes are cached in `/dispatch/cache`).
 
 ## TLS / DNS
 

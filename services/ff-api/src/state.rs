@@ -59,6 +59,10 @@ pub struct AppState {
     /// map, charts, weather and planning must not go down because a
     /// database did.
     pub accounts: Option<Accounts>,
+    /// Whether the dispatch navigation database loaded (see `main::init_dispatch`).
+    /// When false `/dispatch/*` answers 503 with a hint, and everything else
+    /// runs as usual — dispatch is an add-on, not a dependency.
+    pub dispatch_ready: bool,
 }
 
 impl Default for AppState {
@@ -93,6 +97,7 @@ impl Default for AppState {
             // Connecting is async, so it can't happen in `default()` —
             // see `connect_accounts` below, called from `main`.
             accounts: None,
+            dispatch_ready: false,
         }
     }
 }

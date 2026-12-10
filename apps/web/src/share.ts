@@ -105,7 +105,21 @@ export function buildShareUrl(route: RouteState, map: SharedMapView): string {
  * shared plan", not a broken page load. */
 export function readSharedPlanFromUrl(): SharedPlan | null {
   const raw = new URLSearchParams(window.location.search).get(QUERY_PARAM);
-  if (!raw) return null;
+  return raw ? decodeSharedPlan(raw) : null;
+}
+
+/** Reads the plan out of any share link (e.g. a Dispatch OFP's EFB link,
+ * which ff-dispatch builds in this same format), or null if it has none. */
+export function readSharedPlanFromLink(link: string): SharedPlan | null {
+  try {
+    const raw = new URL(link).searchParams.get(QUERY_PARAM);
+    return raw ? decodeSharedPlan(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeSharedPlan(raw: string): SharedPlan | null {
   try {
     const parsed: unknown = JSON.parse(fromBase64Url(raw));
     if (parsed && typeof parsed === "object" && "route" in parsed && "map" in parsed) {

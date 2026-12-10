@@ -76,6 +76,22 @@ fn data_state(state: &AppState) -> ff_data_api::DataState {
     })
 }
 
+/// `/dispatch/*`: the ff-dispatch API, or a 503 explaining how to enable it
+/// when its navigation data isn't there (see `main::init_dispatch`).
+fn dispatch_service(state: &AppState) -> Router {
+    if state.dispatch_ready {
+        return ff_dispatch::router("/dispatch");
+    }
+    Router::new().fallback(|| async {
+        (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({
+                "error": "Dispatch is not set up on this server: run `ff-dispatch setup` to build its data, then restart ff-api."
+            })),
+        )
+    })
+}
+
 /// The routes that spend an upstream budget rather than serving our own
 /// data: `/weather/*` fans out to aviationweather.gov, `/notams` spends
 /// the FAA NMS quota attached to our credentials. These are what §11 asks
@@ -94,7 +110,10 @@ fn proxy_routes(state: AppState, limiter: Option<RateLimiter>) -> Router<AppStat
         .route("/weather/cwa", get(weather::get_cwas))
         .route("/weather/pirep", get(weather::get_pireps))
         .route("/weather/windtemp", get(weather::get_winds_aloft))
-        .route("/notams", get(notams::get_notams));
+        .route("/notams", get(notams::get_notams))
+        // Dispatch (OFP generation) fans out to Flight Plan Database,
+        // aviationweather.gov and Open-Meteo per plan, so it shares the limit.
+        .nest_service("/dispatch", dispatch_service(&state));
 
     match limiter {
         Some(limiter) => routes.layer(axum::middleware::from_fn_with_state(
