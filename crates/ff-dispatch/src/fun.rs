@@ -145,9 +145,9 @@ pub fn surprise(opts: &Params) -> Result<Value, String> {
             opts.set("maxdur", DEFAULT_MAX_H.to_string());
         }
     }
-    if let Some(t) = opts.get("type") {
-        let ac = aircraft::get(t).ok_or_else(|| format!("Unknown aircraft type \"{t}\""))?;
-        return surprise_for(&opts, &theme, ac);
+    if opts.get("type").is_some() || opts.get("acdata").is_some() {
+        let ac = aircraft::resolve(&opts)?;
+        return surprise_for(&opts, &theme, &ac);
     }
     let mut fleet: Vec<&'static Aircraft> = aircraft::LIST.iter().collect();
     let mut last = String::new();
@@ -165,7 +165,7 @@ pub fn surprise(opts: &Params) -> Result<Value, String> {
 }
 
 /// A route for one given aircraft: the theme, or for "random" themes in weighted-random order
-fn surprise_for(opts: &Params, theme: &str, ac: &'static Aircraft) -> Result<Value, String> {
+fn surprise_for(opts: &Params, theme: &str, ac: &Aircraft) -> Result<Value, String> {
     if theme != "random" {
         return surprise_theme(opts, theme, ac);
     }
@@ -190,7 +190,7 @@ struct Pair {
     blurb: Option<&'static str>,
 }
 
-fn surprise_theme(opts: &Params, theme: &str, ac: &'static Aircraft) -> Result<Value, String> {
+fn surprise_theme(opts: &Params, theme: &str, ac: &Aircraft) -> Result<Value, String> {
     let db = data::db();
     let fixed_orig = match opts.get("orig") {
         Some(o) => Some(db.airport(o).ok_or_else(|| format!("Unknown airport \"{o}\""))?),
@@ -285,7 +285,7 @@ fn surprise_theme(opts: &Params, theme: &str, ac: &'static Aircraft) -> Result<V
             airline = pick(&ops).clone();
         }
     }
-    if ac.kind == 'P' || ["TBM9", "C208", "CL60"].contains(&ac.icao) {
+    if ac.kind == 'P' || ["TBM9", "C208", "CL60"].contains(&ac.icao.as_ref()) {
         airline.clear(); // GA
     }
     let dist = geo::distance(pair.o.pt(), pair.d.pt());

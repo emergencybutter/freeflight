@@ -157,9 +157,53 @@ fn surprise_picks_aircraft_first_and_fits_one_to_three_hours() {
             let h = fun::est_hours(ac, d);
             let max = if theme == "shorthop" { 1.25 } else { 3.0 };
             assert!((1.0..=max).contains(&h), "{theme} {s}: {h:.2} h");
-            types.insert(ac.icao);
+            types.insert(ac.icao.clone());
         }
     }
     // the aircraft is drawn first, so the whole fleet gets flown, not just the "right size" types
     assert!(types.len() >= 8, "only {types:?}");
+}
+
+#[test]
+fn acdata_builds_a_pilots_own_aircraft() {
+    use crate::aircraft::{from_acdata, resolve, AcData};
+    // An SR22 isn't a built-in type: light-piston defaults, figures from the record.
+    let sr22 = AcData {
+        icao_type: Some("sr22".into()),
+        name: Some("Cirrus SR22".into()),
+        registration: Some("n123ab".into()),
+        cruise_tas_kt: Some(170.0),
+        cruise_fuel_gph: Some(17.0),
+        fuel_capacity_gal: Some(92.0),
+        max_gross_weight_lb: Some(3600.0),
+        max_cruise_altitude_ft: Some(12000.0),
+    };
+    let ac = from_acdata(&sr22).unwrap();
+    assert_eq!(ac.icao, "SR22");
+    assert_eq!(ac.name, "N123AB (Cirrus SR22)");
+    assert_eq!(ac.kind, 'P');
+    assert_eq!(ac.tas, 170.0);
+    assert!((ac.ff - 17.0 * 2.72).abs() < 1e-9);
+    assert!((ac.mtow - 3600.0 * 0.453_592).abs() < 1e-6);
+    assert_eq!(ac.ceil, 120.0);
+    // 92 gal at 17 gph is 5.4 h, less 45 min reserve, at 170 kt
+    assert!((ac.range - 792.0).abs() <= 1.0, "{}", ac.range);
+
+    // A built-in type supplies what the record lacks (engines, empty-weight ratio, ceiling).
+    let c172 = AcData { icao_type: Some("C172".into()), cruise_tas_kt: Some(115.0), cruise_fuel_gph: Some(9.0), fuel_capacity_gal: Some(53.0), ..Default::default() };
+    let ac = from_acdata(&c172).unwrap();
+    let base = aircraft::get("C172").unwrap();
+    assert_eq!(ac.engines, base.engines);
+    assert_eq!(ac.mtow, base.mtow);
+    assert_eq!(ac.ceil, base.ceil);
+
+    // Missing essentials are an error naming the aircraft, not a guess.
+    let e = from_acdata(&AcData { registration: Some("N1".into()), ..Default::default() }).err().unwrap();
+    assert!(e.contains("N1") && e.contains("cruise TAS"), "{e}");
+
+    // acdata wins over type in a request.
+    let mut p = Params::default();
+    p.set("type", "B738");
+    p.set("acdata", r#"{"icao_type":"C172","cruise_tas_kt":115,"cruise_fuel_gph":9,"fuel_capacity_gal":53}"#);
+    assert_eq!(resolve(&p).unwrap().icao, "C172");
 }

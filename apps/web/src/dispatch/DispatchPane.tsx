@@ -19,6 +19,7 @@ import {
   type OfpAirport,
   type RecentOfp,
 } from "./api";
+import type { Aircraft, AircraftDetail } from "../aircraft";
 import "./dispatch.css";
 
 const LS_USER = "ff.dispatch.user";
@@ -37,14 +38,47 @@ const num = (v: number | undefined | null) => (v == null ? "" : Number(v).toLoca
 const fl = (ft: number) => "FL" + String(Math.round(ft / 100)).padStart(3, "0");
 const signed = (v: number) => `${v >= 0 ? "+" : ""}${v}`;
 
+/** Select values: a built-in type is its ICAO code, a fleet aircraft is
+ * `fleet:<id>` (codes never contain ':'). */
+const FLEET_PREFIX = "fleet:";
+const fleetValue = (id: number) => `${FLEET_PREFIX}${id}`;
+const fleetIdOf = (value: string) => (value.startsWith(FLEET_PREFIX) ? Number(value.slice(FLEET_PREFIX.length)) : null);
+
+/** The `acdata` request parameter for one of the pilot's own aircraft: its
+ * POH figures in the aircraft manager's units (ff-dispatch converts them). */
+function acdataFor(aircraft: Aircraft, detail: AircraftDetail | null) {
+  const cruise = detail?.id === aircraft.id ? detail.cruise : [];
+  return {
+    icao_type: aircraft.icao_type,
+    name: aircraft.name,
+    registration: aircraft.registration,
+    cruise_tas_kt: aircraft.cruise_tas_kt,
+    cruise_fuel_gph: aircraft.cruise_fuel_gph,
+    fuel_capacity_gal: aircraft.fuel_capacity_gal,
+    max_gross_weight_lb: aircraft.max_gross_weight_lb,
+    max_cruise_altitude_ft: cruise.length ? Math.max(...cruise.map((r) => r.pressure_altitude_ft)) : null,
+  };
+}
+
 export function DispatchPane({
   active,
   onLoadIntoFlightPlan,
+  fleet,
+  selectedAircraftId,
+  selectedAircraft,
+  onSelectAircraft,
 }: {
   /** Whether the tab is showing — data loads on first show, not at app start. */
   active: boolean;
   /** Loads the OFP's route into the Flight Plan tab. Resolves false if it couldn't. */
   onLoadIntoFlightPlan: (ofp: Ofp) => Promise<boolean>;
+  /** The signed-in pilot's aircraft, offered alongside the built-in types. */
+  fleet: Aircraft[];
+  /** The app-wide aircraft selection, shared with Flight Plan: picking one of
+   * your aircraft here selects it there, and the other way round. */
+  selectedAircraftId: number | null;
+  selectedAircraft: AircraftDetail | null;
+  onSelectAircraft: (id: number | null) => void;
 }) {
   const [started, setStarted] = useState(false);
   const [aircraft, setAircraft] = useState<DispatchAircraft[]>([]);
@@ -58,6 +92,25 @@ export function DispatchPane({
   const [error, setError] = useState<string | null>(null);
   const [resultView, setResultView] = useState<ResultView>("summary");
   const [loadStatus, setLoadStatus] = useState<"idle" | "loading" | "loaded" | "failed">("idle");
+  // "Plan a flight" aircraft: the app-wide fleet selection while there is one,
+  // else the last built-in type picked here. Choosing a built-in type leaves
+  // Flight Plan's aircraft alone (it plans with POH data built-ins don't have).
+  const [builtinType, setBuiltinType] = useState(() => localStorage.getItem(LS_TYPE) ?? "A20N");
+  const [useFleet, setUseFleet] = useState(selectedAircraftId !== null);
+  useEffect(() => setUseFleet(selectedAircraftId !== null), [selectedAircraftId]);
+  const manualAircraft = useFleet && selectedAircraftId !== null ? fleetValue(selectedAircraftId) : builtinType;
+  // "Surprise me" defaults to letting dispatch pick.
+  const [autoAircraft, setAutoAircraft] = useState("");
+
+  const pickAircraft = (value: string, setBuiltin: (v: string) => void) => {
+    const id = fleetIdOf(value);
+    if (id !== null) {
+      onSelectAircraft(id);
+      setUseFleet(true);
+    } else {
+      setBuiltin(value);
+    }
+  };
 
   useEffect(() => {
     if (active && !started) setStarted(true);
@@ -108,6 +161,20 @@ export function DispatchPane({
   const formParams = (form: HTMLFormElement) => {
     const p: Record<string, string | number> = {};
     for (const [k, v] of new FormData(form)) if (String(v).trim() !== "") p[k] = String(v).trim();
+    // The aircraft select: a built-in type, or one of the pilot's own
+    // aircraft sent as `acdata` with its registration and reserve policy.
+    const choice = String(p.aircraft ?? "");
+    delete p.aircraft;
+    const id = fleetIdOf(choice);
+    const own = id === null ? undefined : fleet.find((a) => a.id === id);
+    if (own) {
+      p.acdata = JSON.stringify(acdataFor(own, selectedAircraft));
+      if (own.icao_type) p.type = own.icao_type;
+      if (!p.reg) p.reg = own.registration;
+      if (!p.resvrule && own.reserve_minutes != null) p.resvrule = own.reserve_minutes;
+    } else if (choice) {
+      p.type = choice;
+    }
     return p;
   };
 
@@ -116,7 +183,6 @@ export function DispatchPane({
     const p = formParams(e.currentTarget);
     if (p.dep_time) p.dep_time = `${p.dep_time}:00Z`;
     if (p.contpct) p.contpct = Number(p.contpct) / 100;
-    if (p.type) localStorage.setItem(LS_TYPE, String(p.type));
     run("plan", p, "Fetching real route, weather and winds aloft…");
   };
   const submitAuto = (e: FormEvent<HTMLFormElement>) => {
@@ -165,7 +231,19 @@ export function DispatchPane({
             </div>
             <label>
               Aircraft
-              <AircraftSelect aircraft={aircraft} defaultValue={localStorage.getItem(LS_TYPE) ?? "A20N"} />
+              <AircraftSelect
+                aircraft={aircraft}
+                fleet={fleet}
+                value={manualAircraft}
+                onChange={(v) =>
+                  pickAircraft(v, (t) => {
+                    setBuiltinType(t);
+                    setUseFleet(false);
+                    localStorage.setItem(LS_TYPE, t);
+                  })
+                }
+              />
+              <UnverifiedNote fleet={fleet} value={manualAircraft} />
             </label>
             <div className="dispatch-row">
               <label>
@@ -245,7 +323,17 @@ export function DispatchPane({
             </label>
             <label>
               Aircraft
-              <AircraftSelect aircraft={aircraft} allowAny />
+              <AircraftSelect
+                aircraft={aircraft}
+                fleet={fleet}
+                value={autoAircraft}
+                onChange={(v) => {
+                  setAutoAircraft(v);
+                  pickAircraft(v, () => {});
+                }}
+                allowAny
+              />
+              <UnverifiedNote fleet={fleet} value={autoAircraft} />
             </label>
             <Field label="From (optional)" name="orig" placeholder="anywhere" airport />
             <div className="dispatch-row">
@@ -397,22 +485,37 @@ function AirportDatalist() {
 
 function AircraftSelect({
   aircraft,
+  fleet,
+  value,
+  onChange,
   allowAny,
-  defaultValue,
 }: {
   aircraft: DispatchAircraft[];
+  fleet: Aircraft[];
+  value: string;
+  onChange: (value: string) => void;
   allowAny?: boolean;
-  defaultValue?: string;
 }) {
   const groups: [DispatchAircraft["kind"], string][] = [
     ["jet", "Jets"],
     ["turboprop", "Turboprops"],
     ["piston", "Piston"],
   ];
-  // Keyed on the list so defaultValue applies once the options arrive.
   return (
-    <select name="type" key={aircraft.length} defaultValue={allowAny ? "" : defaultValue}>
+    <select name="aircraft" value={value} onChange={(e) => onChange(e.target.value)}>
       {allowAny && <option value="">Any aircraft (dispatch picks)</option>}
+      {fleet.length > 0 && (
+        // Labelled like Flight Plan's picker, so the same aircraft reads the same.
+        <optgroup label="My aircraft">
+          {fleet.map((a) => (
+            <option key={a.id} value={fleetValue(a.id)}>
+              {a.registration}
+              {a.icao_type ? ` (${a.icao_type})` : ""}
+              {a.verified_at === null ? " — unverified" : ""}
+            </option>
+          ))}
+        </optgroup>
+      )}
       {groups.map(([kind, label]) => (
         <optgroup key={kind} label={label}>
           {aircraft
@@ -425,6 +528,19 @@ function AircraftSelect({
         </optgroup>
       ))}
     </select>
+  );
+}
+
+/** Same warning Flight Plan gives: a fleet aircraft's numbers may still be
+ * the type template's, not this aeroplane's. */
+function UnverifiedNote({ fleet, value }: { fleet: Aircraft[]; value: string }) {
+  const id = fleetIdOf(value);
+  const own = id === null ? undefined : fleet.find((a) => a.id === id);
+  if (!own || own.verified_at !== null) return null;
+  return (
+    <span className="hint">
+      ⚠ {own.registration}'s figures are unverified — book numbers, not this aeroplane.
+    </span>
   );
 }
 

@@ -550,8 +550,8 @@ pub async fn plan(p: &Params, fun: Option<Value>) -> Result<Value, PlanError> {
     if orig.icao == dest.icao {
         return err("Departure and arrival must differ");
     }
-    let type_code = p.get("type").unwrap_or("A20N");
-    let ac = aircraft::get(type_code).ok_or_else(|| PlanError(format!("Unknown aircraft type \"{type_code}\". See /api/aircraft for the list.")))?;
+    let ac = aircraft::resolve(p).map_err(PlanError)?;
+    let ac: &Aircraft = &ac;
 
     let mut warnings: Vec<String> = Vec::new();
     let mut remarks: Vec<String> = Vec::new();
@@ -777,7 +777,7 @@ pub async fn plan(p: &Params, fun: Option<Value>) -> Result<Value, PlanError> {
 
     // ---- ETOPS check (twins over remote areas) ----
     let remote_nm = max_dist_from_airports(&pts, ac);
-    let is_etops = ac.is_jet() && !["B748", "A388"].contains(&ac.icao) && remote_nm > 400.0;
+    let is_etops = ac.is_jet() && !["B748", "A388"].contains(&ac.icao.as_ref()) && remote_nm > 400.0;
     if is_etops {
         remarks.push(format!("ETOPS sector: route reaches {} nm from the nearest suitable airport.", iround(remote_nm)));
     }

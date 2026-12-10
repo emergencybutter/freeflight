@@ -619,7 +619,14 @@ export default function App() {
             )}
           </div>
           <div className="dispatch-pane" style={{ display: view === "dispatch" ? "flex" : "none" }}>
-            <DispatchPane active={view === "dispatch"} onLoadIntoFlightPlan={loadDispatchIntoPlan} />
+            <DispatchPane
+              active={view === "dispatch"}
+              onLoadIntoFlightPlan={loadDispatchIntoPlan}
+              fleet={fleet}
+              selectedAircraftId={selectedAircraftId}
+              selectedAircraft={selectedAircraft}
+              onSelectAircraft={setSelectedAircraftId}
+            />
           </div>
           <div className="aircraft-pane" style={{ display: view === "aircraft" ? "flex" : "none" }}>
             <AircraftManager signedIn={user !== null} onFleetChanged={bumpFleetVersion} />

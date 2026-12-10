@@ -5,6 +5,10 @@
 //!   ceil: max certified FL; fl_heavy / fl_light: optimum FL at MTOW / at light weight
 //!   eq: OpenFlights/IATA equipment codes used to match real routes
 
+use crate::planner::Params;
+use serde::Deserialize;
+use std::borrow::Cow;
+
 pub struct Perf {
     /// average climb rate (fpm)
     pub roc: f64,
@@ -21,10 +25,11 @@ const JET: Perf = Perf { roc: 2300.0, clb_ff: 2.0, des_ff: 0.35, clb_cas: 290.0,
 const TURBOPROP: Perf = Perf { roc: 1300.0, clb_ff: 1.45, des_ff: 0.5, clb_cas: 190.0, des_cas: 230.0, hold_ff: 0.75, equip: "SDE2E3FGRY/S", pbn: "B2C2D2O2S1" };
 const PISTON: Perf = Perf { roc: 650.0, clb_ff: 1.35, des_ff: 0.7, clb_cas: 80.0, des_cas: 110.0, hold_ff: 0.8, equip: "SDFGY/C", pbn: "" };
 
+#[derive(Clone)]
 pub struct Aircraft {
-    pub icao: &'static str,
-    pub name: &'static str,
-    pub engines: &'static str,
+    pub icao: Cow<'static, str>,
+    pub name: Cow<'static, str>,
+    pub engines: Cow<'static, str>,
     pub kind: char,
     pub wake: &'static str,
     /// cruise Mach (jets), 0 for props
@@ -83,12 +88,12 @@ impl Aircraft {
 
 macro_rules! jet {
     ($icao:expr, $name:expr, $eng:expr, $wake:expr, mach $mach:expr, $ceil:expr, $flh:expr, $fll:expr, $oew:expr, $mzfw:expr, $mtow:expr, $mlw:expr, $fuel:expr, $pax:expr, $cargo:expr, $ff:expr, $rwy:expr, $range:expr, $eq:expr) => {
-        Aircraft { icao: $icao, name: $name, engines: $eng, kind: 'J', wake: $wake, mach: $mach, tas: 0.0, ceil: $ceil as f64, fl_heavy: $flh as f64, fl_light: $fll as f64, oew: $oew as f64, mzfw: $mzfw as f64, mtow: $mtow as f64, mlw: $mlw as f64, fuel: $fuel as f64, pax: $pax as f64, cargo: $cargo as f64, ff: $ff as f64, min_rwy: $rwy as f64, range: $range as f64, eq: $eq }
+        Aircraft { icao: Cow::Borrowed($icao), name: Cow::Borrowed($name), engines: Cow::Borrowed($eng), kind: 'J', wake: $wake, mach: $mach, tas: 0.0, ceil: $ceil as f64, fl_heavy: $flh as f64, fl_light: $fll as f64, oew: $oew as f64, mzfw: $mzfw as f64, mtow: $mtow as f64, mlw: $mlw as f64, fuel: $fuel as f64, pax: $pax as f64, cargo: $cargo as f64, ff: $ff as f64, min_rwy: $rwy as f64, range: $range as f64, eq: $eq }
     };
 }
 macro_rules! prop {
     ($icao:expr, $name:expr, $eng:expr, $kind:expr, $wake:expr, tas $tas:expr, $ceil:expr, $flh:expr, $fll:expr, $oew:expr, $mzfw:expr, $mtow:expr, $mlw:expr, $fuel:expr, $pax:expr, $cargo:expr, $ff:expr, $rwy:expr, $range:expr, $eq:expr) => {
-        Aircraft { icao: $icao, name: $name, engines: $eng, kind: $kind, wake: $wake, mach: 0.0, tas: $tas as f64, ceil: $ceil as f64, fl_heavy: $flh as f64, fl_light: $fll as f64, oew: $oew as f64, mzfw: $mzfw as f64, mtow: $mtow as f64, mlw: $mlw as f64, fuel: $fuel as f64, pax: $pax as f64, cargo: $cargo as f64, ff: $ff as f64, min_rwy: $rwy as f64, range: $range as f64, eq: $eq }
+        Aircraft { icao: Cow::Borrowed($icao), name: Cow::Borrowed($name), engines: Cow::Borrowed($eng), kind: $kind, wake: $wake, mach: 0.0, tas: $tas as f64, ceil: $ceil as f64, fl_heavy: $flh as f64, fl_light: $fll as f64, oew: $oew as f64, mzfw: $mzfw as f64, mtow: $mtow as f64, mlw: $mlw as f64, fuel: $fuel as f64, pax: $pax as f64, cargo: $cargo as f64, ff: $ff as f64, min_rwy: $rwy as f64, range: $range as f64, eq: $eq }
     };
 }
 
@@ -149,4 +154,117 @@ pub fn get(code: &str) -> Option<&'static Aircraft> {
     }
     let code = ALIASES.iter().find(|(a, _)| *a == code).map(|(_, b)| b.to_string()).unwrap_or(code);
     LIST.iter().find(|a| a.icao == code)
+}
+
+/// The aircraft a request asks for: a pilot's own aircraft from `acdata` (see [`from_acdata`]),
+/// else the built-in `type` (default A20N).
+pub fn resolve(p: &Params) -> Result<Cow<'static, Aircraft>, String> {
+    if let Some(json) = p.get("acdata") {
+        let data: AcData = serde_json::from_str(json).map_err(|e| format!("Invalid acdata: {e}"))?;
+        return from_acdata(&data).map(Cow::Owned);
+    }
+    let code = p.get("type").unwrap_or("A20N");
+    get(code)
+        .map(Cow::Borrowed)
+        .ok_or_else(|| format!("Unknown aircraft type \"{code}\". See /api/aircraft for the list."))
+}
+
+/// A pilot's own aircraft, in the GA units freeflight's aircraft manager stores
+/// (knots, US gal/h, US gal, lb, ft): the `acdata` request parameter, as JSON.
+#[derive(Deserialize, Default)]
+pub struct AcData {
+    #[serde(default)]
+    pub icao_type: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub registration: Option<String>,
+    pub cruise_tas_kt: Option<f64>,
+    pub cruise_fuel_gph: Option<f64>,
+    pub fuel_capacity_gal: Option<f64>,
+    pub max_gross_weight_lb: Option<f64>,
+    /// Highest altitude in its cruise table, if it has one.
+    #[serde(default)]
+    pub max_cruise_altitude_ft: Option<f64>,
+}
+
+const KG_PER_LB: f64 = 0.453_592;
+/// 100LL avgas ≈ 0.72 kg/L; Jet A ≈ 0.80 kg/L
+const AVGAS_KG_PER_GAL: f64 = 2.72;
+const JET_KG_PER_GAL: f64 = 3.03;
+
+/// Builds a dispatch aircraft from a pilot's own figures. Cruise speed, fuel flow and fuel
+/// capacity are required; a matching built-in type (by ICAO code) supplies what the POH
+/// record doesn't carry (empty weight ratio, seats, runway, engines), else light-piston
+/// defaults are used. Engine class follows the built-in type, else piston.
+pub fn from_acdata(d: &AcData) -> Result<Aircraft, String> {
+    let label = d.registration.as_deref().or(d.name.as_deref()).unwrap_or("this aircraft").to_string();
+    let missing = |what: &str| format!("{label} has no {what} on record. Add it in the Aircraft tab to dispatch with it.");
+    let tas = d.cruise_tas_kt.filter(|v| *v > 0.0).ok_or_else(|| missing("cruise TAS"))?;
+    let gph = d.cruise_fuel_gph.filter(|v| *v > 0.0).ok_or_else(|| missing("cruise fuel flow"))?;
+    let cap_gal = d.fuel_capacity_gal.filter(|v| *v > 0.0).ok_or_else(|| missing("fuel capacity"))?;
+
+    let icao = d.icao_type.as_deref().map(|s| s.trim().to_uppercase()).filter(|s| !s.is_empty());
+    let base = icao.as_deref().and_then(get).filter(|b| !b.is_jet());
+    let kind = base.map_or('P', |b| b.kind);
+    let kg_per_gal = if kind == 'P' { AVGAS_KG_PER_GAL } else { JET_KG_PER_GAL };
+    let ff = gph * kg_per_gal;
+    let fuel = cap_gal * kg_per_gal;
+
+    // Weights: max gross from the record; empty weight by the base type's ratio (a C172 is
+    // ~2/3 empty at max gross) since the aircraft manager doesn't store one.
+    let mtow = d
+        .max_gross_weight_lb
+        .filter(|v| *v > 0.0)
+        .map(|lb| lb * KG_PER_LB)
+        .or(base.map(|b| b.mtow))
+        .ok_or_else(|| missing("max gross weight"))?;
+    let oew = mtow * base.map_or(0.66, |b| b.oew / b.mtow);
+    let mzfw = mtow * base.map_or(0.95, |b| b.mzfw / b.mtow);
+
+    // Ceiling: its cruise table's top if it has one, else the base type's, else FL125.
+    let ceil = d
+        .max_cruise_altitude_ft
+        .filter(|v| *v > 0.0)
+        .map(|ft| (ft / 100.0).round())
+        .or(base.map(|b| b.ceil))
+        .unwrap_or(125.0);
+    let (fl_heavy, fl_light) = match base {
+        Some(b) => (b.fl_heavy.min(ceil), b.fl_light.min(ceil)),
+        None => ((ceil * 0.6).round(), (ceil * 0.9).round()),
+    };
+    // Still-air range on the tanks, less a 45-minute reserve.
+    let range = ((fuel / ff - 0.75).max(0.0) * tas).round();
+
+    let type_name = d.name.clone().filter(|s| !s.trim().is_empty()).or(base.map(|b| b.name.to_string()));
+    let name = match (&d.registration, type_name) {
+        (Some(r), Some(n)) if !r.trim().is_empty() => format!("{} ({n})", r.trim().to_uppercase()),
+        (Some(r), None) if !r.trim().is_empty() => r.trim().to_uppercase(),
+        (_, Some(n)) => n,
+        _ => "Custom aircraft".into(),
+    };
+
+    Ok(Aircraft {
+        icao: Cow::Owned(icao.unwrap_or_else(|| "ZZZZ".into())),
+        name: Cow::Owned(name),
+        engines: base.map_or(Cow::Borrowed(""), |b| b.engines.clone()),
+        kind,
+        wake: "L",
+        mach: 0.0,
+        tas,
+        ceil,
+        fl_heavy,
+        fl_light,
+        oew,
+        mzfw,
+        mtow,
+        mlw: mtow,
+        fuel,
+        pax: base.map_or(3.0, |b| b.pax),
+        cargo: base.map_or(40.0, |b| b.cargo),
+        ff,
+        min_rwy: base.map_or(2000.0, |b| b.min_rwy),
+        range,
+        eq: &[],
+    })
 }

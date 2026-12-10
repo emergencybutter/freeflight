@@ -40,6 +40,7 @@ given, the OFP becomes that user's latest, which is what `xml.fetcher.php` retur
 |---|---|---|
 | `orig`, `dest` | ICAO (or IATA) airport codes | **required** |
 | `type` | Aircraft ICAO type (see `/dispatch/api/aircraft`) | `A20N` |
+| `acdata` | Your own aircraft instead of a built-in type, as JSON in GA units: `{"icao_type":"SR22","registration":"N123AB","name":"Cirrus SR22","cruise_tas_kt":170,"cruise_fuel_gph":17,"fuel_capacity_gal":92,"max_gross_weight_lb":3600,"max_cruise_altitude_ft":12000}`. TAS, fuel flow and capacity are required; a matching built-in piston/turboprop type fills in engines, empty-weight ratio and seats. Overrides `type`. The Dispatch tab sends this for aircraft from your fleet | — |
 | `airline`, `fltnum`, `callsign` | Airline ICAO code, flight number, ATC callsign | callsign = airline + fltnum |
 | `reg` | Registration | — |
 | `dep_time` | ISO time, e.g. `2026-11-21T14:30Z` | now + 45 min |
