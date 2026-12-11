@@ -291,10 +291,17 @@ pub async fn airports(State(state): State<DataState>, Query(query): Query<BboxQu
     let bbox = query.bbox.as_deref().and_then(parse_bbox);
     let result = with_bundle(&state, move |conn| {
         let mut rows = Vec::new();
+        // Filter in SQL: with the OurAirports tier the table holds every
+        // airport on Earth, and building a row for each one only to drop
+        // it here made every map pan pay for the whole planet. The
+        // longitude range is left to the loop below, which already
+        // handles it.
+        let (min_lat, max_lat) = bbox.map_or((-90.0, 90.0), |(_, s, _, n)| (s, n));
         let mut stmt = conn.prepare(
-            "SELECT icao, faa_id, iata, name, lat, lon, elevation_ft, airport_type FROM airport ORDER BY icao",
+            "SELECT icao, faa_id, iata, name, lat, lon, elevation_ft, airport_type FROM airport
+             WHERE lat BETWEEN ?1 AND ?2 ORDER BY icao",
         )?;
-        let mapped = stmt.query_map([], |row| {
+        let mapped = stmt.query_map(rusqlite::params![min_lat, max_lat], |row| {
             Ok(AirportRow {
                 icao: row.get(0)?,
                 faa_id: row.get(1)?,

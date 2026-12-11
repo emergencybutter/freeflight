@@ -618,6 +618,225 @@ pub fn add_openaip(
     })
 }
 
+/// How close (km) an OurAirports entry may be to an airport another
+/// source supplied, of the same kind (heliport or not), before it is
+/// taken to be the same field. Measured against openAIP's UK and German
+/// data: the two sources put the same farm strip up to ~2.2 km apart.
+/// The one common case of distinct fields this close, a hospital helipad
+/// near an airport, is kept apart by the kind check.
+const OURAIRPORTS_SAME_FIELD_KM: f64 = 2.5;
+
+/// Closer than this (km), the kind is ignored. openAIP types many
+/// helipads as airports, so a helipad it lists sits a few metres from
+/// OurAirports' copy with a different kind.
+const OURAIRPORTS_SAME_SPOT_KM: f64 = 0.5;
+
+/// Adds the OurAirports baseline tier ([`crate::ourairports`]) to a
+/// built bundle. Run it after every other source: it never replaces
+/// anything.
+///
+/// An OurAirports airport is treated as one the bundle already has when
+/// its key is already present (ICAO codes are unique worldwide), or when
+/// an airport of the same kind lies within [`OURAIRPORTS_SAME_FIELD_KM`],
+/// which catches the synthetic `OAIP:` keys openAIP gives fields with no
+/// ICAO code. Such an airport is not inserted again, but its runways and
+/// frequencies are added if the bundle has none for it. That fills in
+/// openAIP and SIA airports, whose sources carry no frequencies and, for
+/// openAIP, no runways.
+///
+/// A key that is present but belongs to an airport far away is a
+/// collision between two sources' local identifiers, not a match. That
+/// OurAirports entry is skipped.
+pub fn add_ourairports(
+    bundle_path: &Path,
+    data: &crate::ourairports::OurAirportsData,
+) -> Result<OurAirportsStats, BundleError> {
+    let mut conn = rusqlite::Connection::open(bundle_path)?;
+    let tx = conn.transaction()?;
+
+    // Existing airports, in a ~2 km grid for the proximity check.
+    // icao → (lat, lon, heliport, supplied by another source)
+    let mut existing: HashMap<String, (f64, f64, bool, bool)> = HashMap::new();
+    {
+        let mut stmt = tx.prepare("SELECT icao, lat, lon, airport_type FROM airport")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, String>(3)? == "Heliport",
+            ))
+        })?;
+        for row in rows {
+            let (icao, lat, lon, heli) = row?;
+            existing.insert(icao, (lat, lon, heli, true));
+        }
+    }
+    const CELL_DEG: f64 = 0.02;
+    let cell = |lat: f64, lon: f64| ((lat / CELL_DEG).floor() as i32, (lon / CELL_DEG).floor() as i32);
+    let mut grid: HashMap<(i32, i32), Vec<String>> = HashMap::new();
+    for (icao, (lat, lon, _, _)) in &existing {
+        grid.entry(cell(*lat, *lon)).or_default().push(icao.clone());
+    }
+    let keys_with = |table: &str| -> Result<HashSet<String>, rusqlite::Error> {
+        let mut stmt = tx.prepare(&format!("SELECT DISTINCT airport_icao FROM {table}"))?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        rows.collect()
+    };
+    let has_runways = keys_with("runway")?;
+    let has_frequencies = keys_with("frequency")?;
+
+    let mut stats = OurAirportsStats::default();
+    // OurAirports key → the bundle airport its runways/frequencies go to.
+    let mut target: HashMap<&str, String> = HashMap::new();
+    for a in &data.airports {
+        let heli = a.airport_type == AirportType::Heliport;
+        let matched = if let Some(&(lat, lon, _, _)) = existing.get(&a.icao) {
+            if haversine_km(a.lat, a.lon, lat, lon) > 10.0 {
+                stats.key_collisions += 1;
+                continue;
+            }
+            Some(a.icao.clone())
+        } else {
+            let (row, col) = cell(a.lat, a.lon);
+            let lon_span = (2.0 / a.lat.to_radians().cos().max(0.05)).ceil() as i32;
+            let mut best: Option<(f64, &String)> = None;
+            for dr in -2..=2 {
+                for dc in -lon_span..=lon_span {
+                    for icao in grid.get(&(row + dr, col + dc)).into_iter().flatten() {
+                        let (lat, lon, other_heli, prior) = existing[icao];
+                        let d = haversine_km(a.lat, a.lon, lat, lon);
+                        // Against OurAirports' own earlier entries only
+                        // the tight radius applies: two of its farm
+                        // strips 2 km apart are two strips.
+                        let same = d <= OURAIRPORTS_SAME_SPOT_KM
+                            || (prior && other_heli == heli && d <= OURAIRPORTS_SAME_FIELD_KM);
+                        if same && best.is_none_or(|(b, _)| d < b) {
+                            best = Some((d, icao));
+                        }
+                    }
+                }
+            }
+            best.map(|(_, icao)| icao.clone())
+        };
+        match matched {
+            Some(icao) => {
+                stats.already_present += 1;
+                target.insert(a.icao.as_str(), icao);
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO airport
+                         (icao, faa_id, iata, name, lat, lon, elevation_ft, airport_type, fuel_types)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                    params![
+                        a.icao,
+                        a.faa_id,
+                        a.iata,
+                        a.name,
+                        a.lat,
+                        a.lon,
+                        a.elevation_ft,
+                        airport_type_str(a.airport_type),
+                        a.fuel_types.join(","),
+                    ],
+                )?;
+                stats.airports += 1;
+                target.insert(a.icao.as_str(), a.icao.clone());
+                // OurAirports has its own near-duplicates and reused
+                // codes; later entries are checked against this one too.
+                existing.insert(a.icao.clone(), (a.lat, a.lon, heli, false));
+                grid.entry(cell(a.lat, a.lon)).or_default().push(a.icao.clone());
+            }
+        }
+    }
+
+    // Two OurAirports entries can match the same bundle airport; only the
+    // first one to supply runways (or frequencies) for it does.
+    let mut runways_from: HashMap<&str, &str> = HashMap::new();
+    for r in &data.runways {
+        let Some(icao) = target.get(r.airport_icao.as_str()) else { continue };
+        if has_runways.contains(icao)
+            || *runways_from.entry(icao.as_str()).or_insert(r.airport_icao.as_str()) != r.airport_icao
+        {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO runway (airport_icao, ident, length_ft, width_ft, surface,
+                                  le_ident, le_lat, le_lon, le_heading_deg,
+                                  he_ident, he_lat, he_lon, he_heading_deg)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![
+                icao,
+                r.ident,
+                r.length_ft,
+                r.width_ft,
+                surface_str(r.surface),
+                r.low_end.ident,
+                r.low_end.lat,
+                r.low_end.lon,
+                r.low_end.heading_deg,
+                r.high_end.ident,
+                r.high_end.lat,
+                r.high_end.lon,
+                r.high_end.heading_deg,
+            ],
+        )?;
+        stats.runways += 1;
+    }
+
+    let mut frequencies_from: HashMap<&str, &str> = HashMap::new();
+    for f in &data.frequencies {
+        let Some(icao) = target.get(f.airport_icao.as_str()) else { continue };
+        if has_frequencies.contains(icao)
+            || *frequencies_from.entry(icao.as_str()).or_insert(f.airport_icao.as_str())
+                != f.airport_icao
+        {
+            continue;
+        }
+        tx.execute(
+            "INSERT INTO frequency (airport_icao, kind, freq_mhz, remarks) VALUES (?1,?2,?3,?4)",
+            params![icao, frequency_kind_str(f.kind), f.freq_mhz, f.remarks],
+        )?;
+        stats.frequencies += 1;
+    }
+
+    tx.execute(
+        "INSERT OR REPLACE INTO data_source (name, effective_date, licence, url, attribution)
+         VALUES (?1,?2,?3,?4,?5)",
+        params![
+            "OurAirports",
+            chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            "Public domain",
+            "https://ourairports.com",
+            "OurAirports contributors",
+        ],
+    )?;
+
+    tx.commit()?;
+    Ok(stats)
+}
+
+fn haversine_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dp = p2 - p1;
+    let dl = (lon2 - lon1).to_radians();
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * 6371.0 * a.sqrt().asin()
+}
+
+#[derive(Debug, Default)]
+pub struct OurAirportsStats {
+    /// Airports new to the bundle.
+    pub airports: usize,
+    /// OurAirports entries recognised as an airport another source supplied.
+    pub already_present: usize,
+    /// Entries skipped because their key belongs to a distant airport.
+    pub key_collisions: usize,
+    pub runways: usize,
+    pub frequencies: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct OpenAipStats {
     pub airports: usize,
@@ -1229,5 +1448,84 @@ mod tests {
             )
             .unwrap();
         assert_eq!(first_fix, "DJL");
+    }
+
+    #[test]
+    fn add_ourairports_fills_gaps_without_duplicating() {
+        use crate::ourairports::OurAirportsData;
+        use ff_core::{AirportType, Frequency, FrequencyKind};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cycle.sqlite");
+        {
+            let conn = ff_storage::open(path.to_str().unwrap()).unwrap();
+            for (icao, lat, lon, kind) in [
+                ("EDDF", 50.0333, 8.5706, "Airport"),     // openAIP, no runways
+                ("OAIP:DE-1", 49.0, 9.0, "Airport"),      // openAIP field, no ICAO
+                ("OAIP:DE-2", 48.0, 10.0, "Airport"),     // openAIP-typed helipad
+                ("X001", 10.0, 10.0, "Airport"),          // reused local code
+            ] {
+                conn.execute(
+                    "INSERT INTO airport (icao, name, lat, lon, elevation_ft, airport_type, fuel_types)
+                     VALUES (?1, 'EXISTING', ?2, ?3, 0, ?4, '')",
+                    params![icao, lat, lon, kind],
+                )
+                .unwrap();
+            }
+        }
+        let ap = |icao: &str, lat: f64, lon: f64, t: AirportType| Airport {
+            airport_type: t,
+            ..airport(icao, lat, lon)
+        };
+        let rwy = |icao: &str| Runway {
+            airport_icao: icao.into(),
+            ident: "09/27".into(),
+            length_ft: 3000,
+            width_ft: 60,
+            surface: RunwaySurface::Turf,
+            low_end: RunwayEnd { ident: "09".into(), lat: 0.0, lon: 0.0, heading_deg: 90.0 },
+            high_end: RunwayEnd { ident: "27".into(), lat: 0.0, lon: 0.0, heading_deg: 270.0 },
+        };
+        let freq = |icao: &str| Frequency {
+            airport_icao: icao.into(),
+            kind: FrequencyKind::Tower,
+            freq_mhz: 118.5,
+            remarks: None,
+        };
+        let data = OurAirportsData {
+            airports: vec![
+                ap("EDDF", 50.0379, 8.5622, AirportType::Airport), // same ICAO
+                ap("DE-0001", 49.01, 9.0, AirportType::Airport),   // ~1.1 km from OAIP:DE-1
+                ap("DE-0002", 48.0, 10.001, AirportType::Heliport), // 70 m from OAIP:DE-2
+                ap("DE-0003", 49.0, 9.05, AirportType::Heliport),  // 3.6 km away: new
+                ap("X001", 40.0, 10.0, AirportType::Airport),      // far: collision
+                ap("HKJK", -1.319, 36.925, AirportType::Airport),  // new
+                ap("KE-1", -1.32, 36.925, AirportType::Airport),   // 110 m from HKJK
+            ],
+            runways: vec![rwy("EDDF"), rwy("DE-0001"), rwy("HKJK"), rwy("KE-1"), rwy("X001")],
+            frequencies: vec![freq("EDDF"), freq("HKJK")],
+        };
+        let stats = add_ourairports(&path, &data).unwrap();
+        assert_eq!(
+            (stats.airports, stats.already_present, stats.key_collisions),
+            (2, 4, 1),
+            "{stats:?}"
+        );
+
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM airport"), 6);
+        assert_eq!(count("SELECT COUNT(*) FROM airport WHERE name = 'EXISTING'"), 4);
+        // EDDF and the openAIP field get runways; HKJK gets one set, not
+        // its near-duplicate's as well; the collision gets none.
+        let runways: Vec<String> = conn
+            .prepare("SELECT airport_icao FROM runway ORDER BY airport_icao")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(runways, ["EDDF", "HKJK", "OAIP:DE-1"]);
+        assert_eq!(count("SELECT COUNT(*) FROM frequency"), 2);
+        assert_eq!(count("SELECT COUNT(*) FROM data_source WHERE name = 'OurAirports'"), 1);
     }
 }

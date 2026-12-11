@@ -1,7 +1,7 @@
 use crate::airspace::{fetch_class_airspace, fetch_special_use_airspace};
 use crate::bundle::{
     add_airac_cycle, add_airspace, add_aixm, add_chart, add_dtpp_charts, add_openaip,
-    add_preferred_routes,
+    add_ourairports, add_preferred_routes,
     build_bundle, BundleSource, ChartSource,
 };
 use crate::chart_prep::{crop_legend_and_collar, crop_to_neatline, expand_palette_to_rgb};
@@ -212,6 +212,32 @@ pub fn run() -> Result<(), EtlError> {
             airspaces = loaded.airspaces.len(),
             "added openAIP data to bundle (attribution required in clients)"
         );
+    }
+
+    // The worldwide baseline tier (DESIGN.md §3.1.4): OurAirports fills
+    // in every airport no source above supplied, plus runways and
+    // frequencies for airports that came without them. Runs after the
+    // official and openAIP tiers so it never replaces their data. On by
+    // default (public domain, no key); FF_OURAIRPORTS=off skips it.
+    // Best-effort, like the steps around it.
+    if crate::ourairports::enabled() {
+        match crate::ourairports::fetch() {
+            Ok(data) => {
+                let added = add_ourairports(&bundle_path, &data)?;
+                stats.airports += added.airports;
+                tracing::info!(
+                    airports = added.airports,
+                    already_present = added.already_present,
+                    key_collisions = added.key_collisions,
+                    runways = added.runways,
+                    frequencies = added.frequencies,
+                    "added OurAirports worldwide baseline to bundle (public domain)"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(error = %err, "couldn't load OurAirports this cycle — skipping")
+            }
+        }
     }
 
     // Suggested departure/arrival routings for the flight-plan route

@@ -26,6 +26,7 @@ export function AboutPage() {
   }, []);
   const sia = sources.find((s) => s.name.includes("SIA"));
   const openAip = sources.find((s) => s.name === "openAIP");
+  const ourAirports = sources.find((s) => s.name === "OurAirports");
 
   return (
     <div className="about-page">
@@ -82,6 +83,15 @@ export function AboutPage() {
               <a href={openAip.url ?? "https://www.openaip.net"}>openAIP</a>, community-maintained
               data (not an official AIS source; verify against official sources before relying on
               it){openAip.effective_date ? `, as of ${openAip.effective_date}.` : "."}
+            </li>
+          )}
+          {ourAirports && (
+            <li>
+              Airports, runways, and frequencies everywhere else — and frequencies the sources above
+              don't publish — come from{" "}
+              <a href={ourAirports.url ?? "https://ourairports.com"}>OurAirports</a>, a public-domain,
+              community-maintained database (not an official AIS source; verify before relying on it)
+              {ourAirports.effective_date ? `, as of ${ourAirports.effective_date}.` : "."}
             </li>
           )}
         </ul>

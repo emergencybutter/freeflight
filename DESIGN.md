@@ -491,6 +491,46 @@ say "France data is a cycle behind" but not "this airport came from that
 source", so the warning is cycle-level rather than attached to the LFPG
 page a pilot is actually reading. That needs a `source` column on the
 data tables.
+
+#### 3.1.4 OurAirports as the worldwide baseline (`ff-etl::ourairports`, 2026-12)
+
+The two tiers above grow one country at a time, which left most of the
+world with no airports at all. A route to Nairobi or Sydney couldn't even
+start. The third tier is **OurAirports**
+(`davidmegginson.github.io/ourairports-data`: `airports.csv`,
+`runways.csv`, `airport-frequencies.csv`). It covers the whole world in
+one download, and it is **public domain**, so there is no per-country
+licence question. It is community data, though, so it only fills gaps:
+
+- **It runs last**, so it never replaces anything. An entry counts as
+  already present if its key matches an airport in the bundle, or if it
+  lies within 2.5 km of another source's airport of the same kind
+  (heliport or not). The two sources put the same UK farm strip up to
+  ~2.2 km apart. Within 0.5 km the kind is ignored, because openAIP types
+  many helipads as airports. A key that matches an airport more than
+  10 km away is a clash between local identifiers, so that entry is
+  skipped.
+- **It fills runways and frequencies** for airports already present
+  that have none. openAIP and the SIA export carry no frequencies, and
+  openAIP carries no runways, so this also fills in EDDF, EGLL and the
+  rest of those tiers.
+- **The US and NASR's territories are skipped.** NASR is complete, so
+  OurAirports could only add stale copies. Closed fields and balloonports
+  are dropped everywhere.
+- **Keys**: the ICAO code if there is one, else OurAirports' ident, which
+  is the GPS code where one exists or its own `CC-1234` id otherwise.
+- **Runway geometry**: about two thirds of OurAirports runways have no
+  threshold coordinates. For those, the ends are reconstructed from the
+  airport reference point, the length and the heading, taken from the
+  runway number if no heading is published. Orientation and length come
+  out right; the position can be off by a few hundred metres.
+
+Measured against the 2026-10-01 production bundle (18.9k airports before),
+it adds **40,056 airports**, 20.2k runways and 15.7k frequencies, and
+recognises 7,457 entries as already present. On by default because it
+needs no key; `FF_OURAIRPORTS=off` turns it off. The
+`add_ourairports_to_bundle` example patches an existing bundle in place.
+
 The AIXM 4.5→`ff-core` feature mapping: `AirportHeliport (Ahp)`→`Airport`,
 `Runway (Rwy)`+`RunwayDirection (Rdn)`→`Runway`, `Vor/Ndb/Dme/Tcn`→
 `Navaid`, `DesignatedPoint (Dpn)`→`Waypoint`, `Route (Rte)`+`RouteSegment

@@ -3,6 +3,7 @@
 
 pub mod aixm;
 pub mod openaip;
+pub mod ourairports;
 pub mod airspace;
 pub mod bundle;
 pub mod chart_hashes;
