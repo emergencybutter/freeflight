@@ -833,6 +833,19 @@ function WxBlock({ label, a, metar, taf }: { label: string; a: OfpAirport; metar
   );
 }
 
+/** myVATSIM's prefile form, filled in from the OFP. `raw` takes the
+ * whole ICAO FPL message, the same link SimBrief builds. The form can't
+ * read endurance from item 19, so it's passed separately as HHMM. The
+ * pilot still logs in to VATSIM and reviews the plan before sending it. */
+function vatsimPrefileUrl(o: Ofp): string {
+  const q = new URLSearchParams({ raw: o.atc.flightplan_text });
+  const mins = Math.round(o.times.endurance / 60);
+  if (mins > 0) {
+    q.set("fuel_time", `${String(Math.floor(mins / 60)).padStart(2, "0")}${String(mins % 60).padStart(2, "0")}`);
+  }
+  return `https://my.vatsim.net/pilots/flightplan?${q}`;
+}
+
 function Downloads({ o }: { o: Ofp }) {
   const fl = o.files;
   const user = o.params.user_id;
@@ -856,7 +869,12 @@ function Downloads({ o }: { o: Ofp }) {
       </div>
       <h3>ATC flight plan</h3>
       <pre className="dispatch-pre">{o.atc.flightplan_text}</pre>
-      <CopyButton text={o.atc.flightplan_text} />
+      <div className="dispatch-actions dispatch-links">
+        <CopyButton text={o.atc.flightplan_text} />
+        <a href={vatsimPrefileUrl(o)} target="_blank" rel="noopener noreferrer">
+          File on VATSIM
+        </a>
+      </div>
       <h3>API</h3>
       <p className="hint">Fetch this OFP:</p>
       <pre className="dispatch-pre">GET {fl.json}</pre>

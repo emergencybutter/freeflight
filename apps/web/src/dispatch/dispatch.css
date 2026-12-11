@@ -302,6 +302,11 @@
   font-size: 0.85rem;
 }
 
+.dispatch-links a {
+  display: inline-flex;
+  align-items: center;
+}
+
 .dispatch-links a:hover {
   border-color: #3a4a68;
 }
