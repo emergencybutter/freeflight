@@ -124,6 +124,8 @@ export function FlightPlanning({
   fleet,
   selectedAircraft,
   onSelectAircraft,
+  ifrSignal,
+  onOpenInDispatch,
 }: {
   route: RouteState;
   onRouteChange: (route: RouteState) => void;
@@ -143,6 +145,11 @@ export function FlightPlanning({
   fleet: Aircraft[];
   selectedAircraft: AircraftDetail | null;
   onSelectAircraft: (id: number | null) => void;
+  /** Incremented when an IFR OFP is loaded from Dispatch, so Flight Plan
+   * switches to IFR mode automatically. */
+  ifrSignal?: number;
+  /** Opens the Dispatch tab pre-filled with this route's endpoints and fixes. */
+  onOpenInDispatch?: () => void;
 }) {
   const [plan, setPlan] = useState<FlightPlanSummary | null>(null);
   const [navLogError, setNavLogError] = useState<string | null>(null);
@@ -176,6 +183,10 @@ export function FlightPlanning({
   useEffect(() => {
     if (route.sid || route.star) setFlightRules("IFR");
   }, [route.sid, route.star]);
+
+  useEffect(() => {
+    if (ifrSignal && ifrSignal > 0) setFlightRules("IFR");
+  }, [ifrSignal]);
 
   // Fetched once — same "low" (3,000-39,000ft) product MapView already
   // uses for its own overlay, now also the source for nav-log wind
@@ -299,6 +310,7 @@ export function FlightPlanning({
         onChange={onRouteChange}
         warnings={warnings}
         flightRules={flightRules}
+        onOpenInDispatch={onOpenInDispatch}
       />
       <div className="panel nav-log">
         <h2>Nav Log</h2>
@@ -421,6 +433,8 @@ export function FlightPlanning({
             forward_cg_limit_in: effectiveProfile.forward_cg_limit_in as number,
             aft_cg_limit_in: effectiveProfile.aft_cg_limit_in as number,
           }}
+          requiredFuelGal={plan?.fuel.required_gal ?? null}
+          storageKey={selectedAircraft ? `aircraft:${selectedAircraft.id}` : "session"}
         />
       )}
     </div>
@@ -1152,11 +1166,13 @@ function RouteBuilder({
   onChange,
   warnings,
   flightRules,
+  onOpenInDispatch,
 }: {
   route: RouteState;
   onChange: (route: RouteState) => void;
   warnings: string[];
   flightRules: "VFR" | "IFR";
+  onOpenInDispatch?: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<IdentSearchRow[]>([]);
@@ -1438,9 +1454,84 @@ function RouteBuilder({
     setMiddleTokens(next);
   };
 
+  const hasAnyRoute =
+    route.departure !== null ||
+    route.arrival !== null ||
+    route.sid !== null ||
+    route.star !== null ||
+    middleTokens.length > 0;
+  const canSwap = route.departure !== null || route.arrival !== null;
+  const swapRoute = () =>
+    onChange({
+      departure: route.arrival,
+      arrival: route.departure,
+      sid: null,
+      star: null,
+      middleTokens: [...middleTokens].reverse(),
+    });
+  const clearRoute = () =>
+    onChange({
+      departure: null,
+      arrival: null,
+      sid: null,
+      star: null,
+      middleTokens: [],
+    });
+
+  const [copiedRoute, setCopiedRoute] = useState(false);
+  const routeSummary = [
+    route.departure?.ident,
+    route.sid?.procedureIdent,
+    ...middleTokens.map(tokenIdent),
+    route.star?.procedureIdent,
+    route.arrival?.ident,
+  ]
+    .filter(Boolean)
+    .join(" ");
+
+  const copyRoute = () => {
+    if (!routeSummary) return;
+    navigator.clipboard
+      ?.writeText(routeSummary)
+      .then(() => {
+        setCopiedRoute(true);
+        window.setTimeout(() => setCopiedRoute(false), 1400);
+      })
+      .catch(() => {});
+  };
+
   return (
     <div className="panel route-builder">
-      <h2>Route</h2>
+      <div className="route-builder-header">
+        <h2>Route</h2>
+        <div className="route-builder-actions">
+          <button
+            type="button"
+            onClick={swapRoute}
+            disabled={!canSwap}
+            title="Reverse route (swap departure, arrival, and fixes)"
+            aria-label="Reverse route"
+          >
+            ⇄ Swap
+          </button>
+          <button type="button" onClick={clearRoute} disabled={!hasAnyRoute}>
+            Clear
+          </button>
+          {onOpenInDispatch && route.departure && route.arrival && (
+            <button type="button" className="route-dispatch-btn" onClick={onOpenInDispatch}>
+              Dispatch →
+            </button>
+          )}
+        </div>
+      </div>
+      {routeSummary && (
+        <div className="route-summary-bar">
+          <code>{routeSummary}</code>
+          <button type="button" onClick={copyRoute}>
+            {copiedRoute ? "Copied ✓" : "Copy"}
+          </button>
+        </div>
+      )}
       <AirportSlot
         label="Departure"
         value={route.departure}
@@ -1610,19 +1701,65 @@ function RouteBuilder({
   );
 }
 
+const WB_STORAGE_PREFIX = "ff.wb.rows.v1:";
+const AVGAS_LB_PER_GAL = 6;
+
+function loadWbRows(storageKey: string): WeightRow[] {
+  try {
+    const raw = localStorage.getItem(`${WB_STORAGE_PREFIX}${storageKey}`);
+    if (!raw) return DEFAULT_WEIGHT_ROWS;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length !== DEFAULT_WEIGHT_ROWS.length) return DEFAULT_WEIGHT_ROWS;
+    return DEFAULT_WEIGHT_ROWS.map((def, i) => {
+      const row = parsed[i] as Partial<WeightRow> | undefined;
+      return {
+        label: def.label,
+        weight_lb: typeof row?.weight_lb === "string" ? row.weight_lb : "",
+        arm_in: typeof row?.arm_in === "string" ? row.arm_in : "",
+      };
+    });
+  } catch {
+    return DEFAULT_WEIGHT_ROWS;
+  }
+}
+
+function saveWbRows(storageKey: string, rows: WeightRow[]): void {
+  try {
+    localStorage.setItem(`${WB_STORAGE_PREFIX}${storageKey}`, JSON.stringify(rows));
+  } catch {
+    // Best-effort persistence (private browsing / full quota).
+  }
+}
+
 function WeightBalancePanel({
   envelope,
+  requiredFuelGal,
+  storageKey,
 }: {
   envelope: { max_gross_weight_lb: number; forward_cg_limit_in: number; aft_cg_limit_in: number };
+  requiredFuelGal: number | null;
+  storageKey: string;
 }) {
-  const [rows, setRows] = useState<WeightRow[]>(DEFAULT_WEIGHT_ROWS);
+  const [rows, setRows] = useState<WeightRow[]>(() => loadWbRows(storageKey));
   const [result, setResult] = useState<WeightBalanceResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRows(loadWbRows(storageKey));
+  }, [storageKey]);
 
   const updateRow = (i: number, field: "weight_lb" | "arm_in", value: string) => {
     const next = [...rows];
     next[i] = { ...next[i], [field]: value };
     setRows(next);
+    saveWbRows(storageKey, next);
+  };
+
+  const applyPlannedFuel = () => {
+    if (requiredFuelGal === null || requiredFuelGal <= 0) return;
+    const fuelIdx = rows.findIndex((r) => r.label === "Fuel");
+    if (fuelIdx === -1) return;
+    updateRow(fuelIdx, "weight_lb", String(Math.round(requiredFuelGal * AVGAS_LB_PER_GAL)));
   };
 
   useEffect(() => {
@@ -1650,10 +1787,23 @@ function WeightBalancePanel({
     };
   }, [rows, envelope]);
 
+  const plannedFuelLb =
+    requiredFuelGal !== null && requiredFuelGal > 0 ? Math.round(requiredFuelGal * AVGAS_LB_PER_GAL) : null;
+
   return (
     <div className="panel weight-balance">
       <h2>Weight &amp; Balance</h2>
       <p className="hint">Single-envelope check only — not a certified multi-envelope tool (DESIGN.md §9.3).</p>
+      {plannedFuelLb !== null && requiredFuelGal !== null && (
+        <div className="wb-fuel-autofill">
+          <span className="hint">
+            Required fuel: <strong>{requiredFuelGal.toFixed(1)} gal</strong> ({plannedFuelLb} lb @ 6 lb/gal)
+          </span>
+          <button type="button" onClick={applyPlannedFuel}>
+            Use in W&amp;B
+          </button>
+        </div>
+      )}
       <table>
         <thead>
           <tr>

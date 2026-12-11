@@ -13,9 +13,10 @@ import { DEFAULT_PROFILE, FlightPlanning } from "./planning/FlightPlanning";
 import { buildResolvedProcedure, transitionOptions } from "./planning/procedureLookup";
 import type { AircraftProfile, VerticalProfile } from "./planning/wasm";
 import { PlateViewer } from "./PlateViewer";
+import { computeRunwayWind, formatRunwayWind, pickFavoredRunway, type RunwayWind } from "./runwayWind";
 import { buildShareUrl, clearSharedPlanFromUrl, hydrateSharedRoute, readSharedPlanFromLink, readSharedPlanFromUrl } from "./share";
 import type { Ofp } from "./dispatch/api";
-import { DispatchPane } from "./dispatch/DispatchPane";
+import { DispatchPane, flightPlanRouteString, type DispatchPrefill } from "./dispatch/DispatchPane";
 import { airspaceInfoHtml, cwaInfoHtml, gairmetInfoHtml, pirepInfoHtml, sigmetInfoHtml } from "./tapInfo";
 import type {
   Airport,
@@ -293,16 +294,28 @@ export default function App() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // One-shot pre-fill pushed into Dispatch when the user clicks "Dispatch →"
+  // from Flight Plan, and a counter bumped whenever an OFP is loaded into
+  // Flight Plan so FlightPlanning switches to IFR mode.
+  const [dispatchPrefill, setDispatchPrefill] = useState<DispatchPrefill | null>(null);
+  const [dispatchIfrSeq, setDispatchIfrSeq] = useState(0);
+
   // Dispatch's "Load into Flight Plan": an OFP's EFB link carries the
   // route in share-link form (ff-dispatch's efb.rs), every fix as an
-  // explicit lat/lon point, so it hydrates like any shared plan. On a
-  // narrow screen the map isn't beside the Dispatch tab, so go to the plan.
+  // explicit lat/lon point, so it hydrates like any shared plan. Also
+  // carries the OFP's planned cruise altitude so winds-aloft correction
+  // and TOC/TOD markers work immediately. On a narrow screen the map isn't
+  // beside the Dispatch tab, so go to the plan.
   const loadDispatchIntoPlan = useCallback(
     async (ofp: Ofp) => {
       const plan = readSharedPlanFromLink(ofp.files.efb);
       if (!plan) return false;
       try {
         setRoute(await hydrateSharedRoute(plan.route));
+        if (ofp.general.initial_altitude > 0) {
+          setProfile((prev) => ({ ...prev, cruise_altitude_ft: ofp.general.initial_altitude }));
+        }
+        setDispatchIfrSeq((n) => n + 1);
         mapViewRef.current?.flyTo(plan.map);
         if (!isWide) setView("plan");
         return true;
@@ -313,6 +326,16 @@ export default function App() {
     },
     [isWide],
   );
+
+  const openRouteInDispatch = useCallback(() => {
+    setDispatchPrefill((prev) => ({
+      orig: route.departure?.ident ?? "",
+      dest: route.arrival?.ident ?? "",
+      route: flightPlanRouteString(route),
+      seq: (prev?.seq ?? 0) + 1,
+    }));
+    setView("dispatch");
+  }, [route]);
   const expandedMiddle = useMemo(() => {
     const before = (route.sid && route.sid.points[route.sid.points.length - 1]) ?? route.departure;
     const after = route.star?.points[0] ?? route.arrival;
@@ -369,6 +392,18 @@ export default function App() {
   const selectAirport = (airport: Airport | null) => {
     setSelectedAirport(airport);
     setSelectedProcedureId(null);
+  };
+
+  // Explicit search picks (unlike direct map taps) center the map on the
+  // chosen airport without zooming out if the pilot is already zoomed closer.
+  const selectAirportFromSearch = (airport: Airport) => {
+    selectAirport(airport);
+    mapViewRef.current?.flyTo({ center: { lat: airport.lat, lon: airport.lon }, minZoom: 9 });
+  };
+
+  const centerOnSelectedAirport = () => {
+    if (!selectedAirport) return;
+    mapViewRef.current?.flyTo({ center: { lat: selectedAirport.lat, lon: selectedAirport.lon }, minZoom: 9 });
   };
 
   // Same Airport -> RouteWaypoint shape AirportSlot/addResult already
@@ -555,15 +590,41 @@ export default function App() {
         <div className="workspace-panel">
           <div className="map-info" style={{ display: view === "map" ? "flex" : "none" }}>
             <div className="tap-tab-bar">
-              {TAP_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  className={activeTapTab === tab.id ? "selected" : ""}
-                  onClick={() => setActiveTapTab(tab.id)}
-                >
-                  {tab.label}
-                </button>
-              ))}
+              {TAP_TABS.map((tab) => {
+                const count =
+                  mapTap === null
+                    ? null
+                    : tab.id === "airspace"
+                      ? mapTap.airspace.length
+                      : tab.id === "pireps"
+                        ? mapTap.pireps.length
+                        : tab.id === "airmet"
+                          ? mapTap.gairmets.length
+                          : tab.id === "sigmet"
+                            ? mapTap.sigmets.length
+                            : tab.id === "cwa"
+                              ? mapTap.cwas.length
+                              : null;
+                const isHazard =
+                  tab.id === "pireps" || tab.id === "airmet" || tab.id === "sigmet" || tab.id === "cwa";
+                const empty = count === 0;
+                const cls = [
+                  activeTapTab === tab.id ? "selected" : "",
+                  empty ? "tap-tab-empty" : "",
+                ]
+                  .filter(Boolean)
+                  .join(" ");
+                return (
+                  <button key={tab.id} className={cls} onClick={() => setActiveTapTab(tab.id)}>
+                    {tab.label}
+                    {count !== null && count > 0 && (
+                      <span className={isHazard ? "tap-tab-badge tap-tab-badge-hazard" : "tap-tab-badge"}>
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
             {activeTapTab === "airport" && (
               <>
@@ -571,7 +632,8 @@ export default function App() {
                   selectedAirport={selectedAirport}
                   isDeparture={selectedAirport !== null && selectedAirport.icao === route.departure?.ident}
                   isArrival={selectedAirport !== null && selectedAirport.icao === route.arrival?.ident}
-                  onSelectAirport={selectAirport}
+                  onSelectAirport={selectAirportFromSearch}
+                  onCenterAirport={centerOnSelectedAirport}
                   onSetDeparture={setSelectedAirportAsDeparture}
                   onSetArrival={setSelectedAirportAsArrival}
                   onAddToFlightPlan={addSelectedAirportToFlightPlan}
@@ -622,6 +684,9 @@ export default function App() {
             <DispatchPane
               active={view === "dispatch"}
               onLoadIntoFlightPlan={loadDispatchIntoPlan}
+              onOpenFlightPlan={() => setView("plan")}
+              flightPlanRoute={route}
+              prefill={dispatchPrefill}
               fleet={fleet}
               selectedAircraftId={selectedAircraftId}
               selectedAircraft={selectedAircraft}
@@ -644,6 +709,8 @@ export default function App() {
               fleet={fleet}
               selectedAircraft={selectedAircraft}
               onSelectAircraft={setSelectedAircraftId}
+              ifrSignal={dispatchIfrSeq}
+              onOpenInDispatch={openRouteInDispatch}
             />
           </div>
         </div>
@@ -892,6 +959,7 @@ function AirportActionBar({
   isDeparture,
   isArrival,
   onSelectAirport,
+  onCenterAirport,
   onSetDeparture,
   onSetArrival,
   onAddToFlightPlan,
@@ -900,6 +968,7 @@ function AirportActionBar({
   isDeparture: boolean;
   isArrival: boolean;
   onSelectAirport: (airport: Airport) => void;
+  onCenterAirport: () => void;
   onSetDeparture: () => void;
   onSetArrival: () => void;
   onAddToFlightPlan: () => void;
@@ -978,6 +1047,15 @@ function AirportActionBar({
         </button>
       )}
       <span className="view-toggle">
+        <button
+          type="button"
+          disabled={!selectedAirport}
+          onClick={onCenterAirport}
+          title="Center map on selected airport"
+          aria-label="Center map on selected airport"
+        >
+          Center
+        </button>
         <button className={isDeparture ? "selected" : ""} disabled={!selectedAirport} onClick={onSetDeparture}>
           Set as Departure
         </button>
@@ -992,6 +1070,8 @@ function AirportActionBar({
   );
 }
 
+type AirportSubTab = "weather" | "procedures" | "info" | "notams";
+
 function AirportPanel({
   icao,
   selectedProcedureId,
@@ -1004,6 +1084,20 @@ function AirportPanel({
   const [detail, setDetail] = useState<AirportDetailData | null>(null);
   const [procedures, setProcedures] = useState<Procedure[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [activeSubTab, setActiveSubTab] = useState<AirportSubTab>("weather");
+
+  // Weather & NOTAMs live here (rather than inside leaf sub-tabs) so the
+  // header flight-category pill, Runways wind components, and sub-tab counts
+  // are available immediately and survive switching sub-tabs without refetching.
+  const [metar, setMetar] = useState<Metar | null>(null);
+  const [taf, setTaf] = useState<Taf | null>(null);
+  const [datis, setDatis] = useState<Datis[]>([]);
+  const [wxLoading, setWxLoading] = useState(true);
+  const [wxError, setWxError] = useState<string | null>(null);
+
+  const [notams, setNotams] = useState<Notam[] | null>(null);
+  const [notamsLoading, setNotamsLoading] = useState(true);
+  const [notamsError, setNotamsError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -1018,6 +1112,60 @@ function AirportPanel({
       .catch((err: unknown) => {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [icao]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setWxLoading(true);
+    setWxError(null);
+    setMetar(null);
+    setTaf(null);
+    setDatis([]);
+    Promise.all([fetchMetar(icao), fetchTaf(icao)])
+      .then(([m, t]) => {
+        if (cancelled) return;
+        setMetar(m);
+        setTaf(t);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setWxError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setWxLoading(false);
+      });
+    // ATIS degrades on its own — most airports have none, so its absence
+    // or failure shouldn't surface as a weather error.
+    fetchDatis(icao)
+      .then((d) => {
+        if (!cancelled) setDatis(d);
+      })
+      .catch(() => {
+        if (!cancelled) setDatis([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [icao]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setNotamsLoading(true);
+    setNotamsError(null);
+    setNotams(null);
+    fetchNotams(icao)
+      .then((list) => {
+        if (!cancelled) setNotams(list);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setNotamsError(err instanceof Error ? err.message : String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setNotamsLoading(false);
       });
     return () => {
       cancelled = true;
@@ -1040,109 +1188,209 @@ function AirportPanel({
   }
 
   const byKind = (kind: string) => procedures.filter((p) => p.kind === kind);
+  const procedureCount = procedures.length + (detail.airport_diagram_url ? 1 : 0);
   const freqPriority = ["CTAF", "UNICOM", "TWR", "GND", "CLNC DEL", "ATIS", "AWOS", "APP", "DEP", "OTHER"];
   const sortedFrequencies = [...detail.frequencies].sort(
     (a, b) => freqPriority.indexOf(a.kind) - freqPriority.indexOf(b.kind),
   );
+  const favoredRunway =
+    metar && detail.runways.length > 0
+      ? pickFavoredRunway(detail.runways, metar.wdir, metar.wspd, metar.wgst)
+      : null;
+  const fltCat = metar?.fltCat?.toUpperCase() ?? null;
+
+  const subTabs: { id: AirportSubTab; label: string; count?: number | null }[] = [
+    { id: "weather", label: "Weather" },
+    { id: "procedures", label: "Procedures", count: procedureCount },
+    { id: "info", label: "Runways & Freqs", count: detail.runways.length },
+    { id: "notams", label: "NOTAMs", count: notams ? notams.length : null },
+  ];
 
   return (
     <div className="panel airport-detail">
-      <h2>
-        {detail.icao} — {detail.name}
-      </h2>
-      <p className="hint">
-        {detail.lat.toFixed(4)}, {detail.lon.toFixed(4)} · elevation {detail.elevation_ft} ft
-      </p>
+      <div className="airport-header">
+        <h2>
+          {detail.icao} — {detail.name}
+          {fltCat && <span className={`flt-cat-pill flt-cat-${fltCat}`}>{fltCat}</span>}
+        </h2>
+        <p className="hint">
+          {detail.lat.toFixed(4)}, {detail.lon.toFixed(4)} · elevation {detail.elevation_ft.toLocaleString()} ft
+        </p>
+      </div>
 
-      <WeatherSection icao={icao} />
+      <div className="airport-subtabs" role="tablist" aria-label="Airport sections">
+        {subTabs.map((tab) => (
+          <button
+            key={tab.id}
+            role="tab"
+            aria-selected={activeSubTab === tab.id}
+            className={activeSubTab === tab.id ? "selected" : ""}
+            onClick={() => setActiveSubTab(tab.id)}
+          >
+            {tab.label}
+            {tab.count != null && <span className="subtab-count">{tab.count}</span>}
+          </button>
+        ))}
+      </div>
 
-      <h3>Airport Diagram</h3>
-      {detail.airport_diagram_url ? (
-        <ul className="procedure-list">
-          <li>
-            <button
-              className={selectedProcedureId === AIRPORT_DIAGRAM_SELECTION ? "selected" : ""}
-              onClick={() => onSelectProcedure(AIRPORT_DIAGRAM_SELECTION)}
-            >
-              View diagram
-            </button>
-          </li>
-        </ul>
-      ) : (
-        <p className="hint">none in this cycle</p>
+      {activeSubTab === "weather" && (
+        <WeatherSection
+          metar={metar}
+          taf={taf}
+          datis={datis}
+          loading={wxLoading}
+          error={wxError}
+          favoredRunway={favoredRunway}
+          onShowRunways={() => setActiveSubTab("info")}
+        />
       )}
 
-      {(["SID", "STAR", "APPROACH"] as const).map((kind) => (
-        <div key={kind}>
-          <h3>{kind === "APPROACH" ? "Approaches" : kind + "s"}</h3>
-          {byKind(kind).length === 0 && <p className="hint">none in this cycle</p>}
-          <ul className="procedure-list">
-            {byKind(kind).map((p) => (
-              <li key={p.id}>
+      {activeSubTab === "procedures" && (
+        <>
+          <h3>Airport Diagram</h3>
+          {detail.airport_diagram_url ? (
+            <ul className="procedure-list">
+              <li>
                 <button
-                  className={p.id === selectedProcedureId ? "selected" : ""}
-                  onClick={() => onSelectProcedure(p.id)}
+                  className={selectedProcedureId === AIRPORT_DIAGRAM_SELECTION ? "selected" : ""}
+                  onClick={() => onSelectProcedure(AIRPORT_DIAGRAM_SELECTION)}
                 >
-                  {p.ident}
+                  View diagram
                 </button>
               </li>
-            ))}
-          </ul>
-        </div>
-      ))}
+            </ul>
+          ) : (
+            <p className="hint">none in this cycle</p>
+          )}
 
-      <h3>Runways</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>Ident</th>
-            <th>Length</th>
-            <th>Width</th>
-            <th>Surface</th>
-            <th>Ends</th>
-          </tr>
-        </thead>
-        <tbody>
-          {detail.runways.map((r) => (
-            <tr key={r.ident}>
-              <td>{r.ident}</td>
-              <td>{r.length_ft.toLocaleString()} ft</td>
-              <td>{r.width_ft} ft</td>
-              <td>{r.surface}</td>
-              <td>
-                {r.le_ident} ({r.le_heading_deg.toFixed(0)}°) / {r.he_ident} ({r.he_heading_deg.toFixed(0)}°)
-              </td>
-            </tr>
+          {(["SID", "STAR", "APPROACH"] as const).map((kind) => (
+            <div key={kind}>
+              <h3>
+                {kind === "APPROACH" ? "Approaches" : kind + "s"}
+                {byKind(kind).length > 0 ? ` (${byKind(kind).length})` : ""}
+              </h3>
+              {byKind(kind).length === 0 && <p className="hint">none in this cycle</p>}
+              <ul className="procedure-list">
+                {byKind(kind).map((p) => (
+                  <li key={p.id}>
+                    <button
+                      className={p.id === selectedProcedureId ? "selected" : ""}
+                      onClick={() => onSelectProcedure(p.id)}
+                    >
+                      {p.ident}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ))}
-        </tbody>
-      </table>
-
-      <h3>Frequencies</h3>
-      {sortedFrequencies.length === 0 && <p className="hint">none in this cycle</p>}
-      {sortedFrequencies.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th>Use</th>
-              <th>Freq</th>
-              <th>Detail</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sortedFrequencies.map((f, i) => (
-              <tr key={i}>
-                <td>{f.kind}</td>
-                <td>{f.freq_mhz.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}</td>
-                <td>{f.remarks ?? "—"}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        </>
       )}
 
-      <NotamSection icao={icao} />
+      {activeSubTab === "info" && (
+        <>
+          <h3>Runways</h3>
+          {detail.runways.length === 0 ? (
+            <p className="hint">none in this cycle</p>
+          ) : (
+            <table className="runways-table">
+              <thead>
+                <tr>
+                  <th>Runway</th>
+                  <th>Size</th>
+                  <th>Surface</th>
+                  <th>Ends{metar?.wspd != null ? " & Wind" : ""}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {detail.runways.map((r) => {
+                  const ends: { ident: string; hdg: number; wind: RunwayWind | null }[] = [
+                    {
+                      ident: r.le_ident,
+                      hdg: r.le_heading_deg,
+                      wind: metar ? computeRunwayWind(r.le_heading_deg, metar.wdir, metar.wspd, metar.wgst) : null,
+                    },
+                  ];
+                  if (r.he_ident) {
+                    ends.push({
+                      ident: r.he_ident,
+                      hdg: r.he_heading_deg,
+                      wind: metar ? computeRunwayWind(r.he_heading_deg, metar.wdir, metar.wspd, metar.wgst) : null,
+                    });
+                  }
+                  return (
+                    <tr key={r.ident}>
+                      <td>
+                        <strong>{r.ident}</strong>
+                      </td>
+                      <td>
+                        {r.length_ft.toLocaleString()} × {r.width_ft} ft
+                      </td>
+                      <td>{r.surface}</td>
+                      <td>
+                        <div className="rwy-ends">
+                          {ends.map((end) => (
+                            <div key={end.ident} className="rwy-end-row">
+                              <span className="rwy-end-ident">
+                                {end.ident} ({end.hdg.toFixed(0)}°)
+                              </span>
+                              {end.wind && <RunwayWindBadge wind={end.wind} />}
+                            </div>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+
+          <h3>Frequencies</h3>
+          {sortedFrequencies.length === 0 && <p className="hint">none in this cycle</p>}
+          {sortedFrequencies.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th>Use</th>
+                  <th>Freq</th>
+                  <th>Detail</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sortedFrequencies.map((f, i) => (
+                  <tr key={i}>
+                    <td>{f.kind}</td>
+                    <td>{f.freq_mhz.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}</td>
+                    <td>{f.remarks ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      )}
+
+      {activeSubTab === "notams" && (
+        <NotamSection icao={icao} notams={notams} loading={notamsLoading} error={notamsError} />
+      )}
     </div>
   );
+}
+
+function RunwayWindBadge({ wind }: { wind: RunwayWind }) {
+  let cls = "rwy-wind";
+  if (wind.kind === "directional") {
+    const peakXw = Math.max(Math.abs(wind.crosswindKt), Math.abs(wind.gustCrosswindKt ?? 0));
+    if (peakXw >= 15) {
+      cls += " rwy-wind-xwind";
+    } else if (wind.headwindKt > 0) {
+      cls += " rwy-wind-favored";
+    } else if (wind.headwindKt < 0) {
+      cls += " rwy-wind-tailwind";
+    }
+  }
+  return <span className={cls}>{formatRunwayWind(wind)}</span>;
 }
 
 function formatWind(wdir: number | string | null, wspd: number | null, wgst: number | null): string | null {
@@ -1161,47 +1409,24 @@ function datisLabel(kind: string): string {
 }
 
 /** Live METAR/TAF plus D-ATIS for the selected airport, proxied through
- * ff-api (services/ff-api). ATIS is fetched independently so a failure or
- * an airport without Digital ATIS never hides the METAR/TAF. */
-function WeatherSection({ icao }: { icao: string }) {
-  const [metar, setMetar] = useState<Metar | null>(null);
-  const [taf, setTaf] = useState<Taf | null>(null);
-  const [datis, setDatis] = useState<Datis[]>([]);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setDatis([]);
-    Promise.all([fetchMetar(icao), fetchTaf(icao)])
-      .then(([m, t]) => {
-        if (cancelled) return;
-        setMetar(m);
-        setTaf(t);
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return;
-        setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    // ATIS degrades on its own — most airports have none, so its absence
-    // or failure shouldn't surface as a weather error.
-    fetchDatis(icao)
-      .then((d) => {
-        if (!cancelled) setDatis(d);
-      })
-      .catch(() => {
-        if (!cancelled) setDatis([]);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [icao]);
-
+ * ff-api (services/ff-api). */
+function WeatherSection({
+  metar,
+  taf,
+  datis,
+  loading,
+  error,
+  favoredRunway,
+  onShowRunways,
+}: {
+  metar: Metar | null;
+  taf: Taf | null;
+  datis: Datis[];
+  loading: boolean;
+  error: string | null;
+  favoredRunway: { ident: string; wind: Extract<RunwayWind, { kind: "directional" }> } | null;
+  onShowRunways: () => void;
+}) {
   return (
     <>
       <h3>Weather</h3>
@@ -1226,6 +1451,17 @@ function WeatherSection({ icao }: { icao: string }) {
             </p>
           ) : (
             <p className="hint">no current METAR</p>
+          )}
+          {favoredRunway && (
+            <div className="favored-rwy-banner">
+              <span>
+                Favored runway: <strong>{favoredRunway.ident}</strong>{" "}
+                <RunwayWindBadge wind={favoredRunway.wind} />
+              </span>
+              <button type="button" className="inline-link-button" onClick={onShowRunways}>
+                All runways →
+              </button>
+            </div>
           )}
           {taf ? <p className="weather-report raw-report">{taf.rawTAF}</p> : <p className="hint">no current TAF</p>}
         </>
@@ -1260,38 +1496,40 @@ function formatNotamTime(s: string): string {
   );
 }
 
-// Staging can return hundreds of test NOTAMs; cap the rendered list so a
-// busy field doesn't spawn a huge DOM (the rest are one scroll away in
-// the panel anyway, and real fields carry far fewer).
+// Staging can return hundreds of test NOTAMs; cap the rendered list by default
+// so a busy field doesn't spawn a huge DOM, with an option to expand.
 const MAX_NOTAMS_SHOWN = 60;
 
 /** Current NOTAMs for the selected airport, proxied through ff-api's FAA
  * NMS bridge. Shows a friendly note if the proxy isn't configured
  * (ff-api returns 501 without credentials). */
-function NotamSection({ icao }: { icao: string }) {
-  const [notams, setNotams] = useState<Notam[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+function NotamSection({
+  icao,
+  notams,
+  loading,
+  error,
+}: {
+  icao: string;
+  notams: Notam[] | null;
+  loading: boolean;
+  error: string | null;
+}) {
+  const [filter, setFilter] = useState("");
+  const [showAll, setShowAll] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setNotams(null);
-    fetchNotams(icao)
-      .then((list) => {
-        if (!cancelled) setNotams(list);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    setFilter("");
+    setShowAll(false);
   }, [icao]);
+
+  const trimmed = filter.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (!notams) return [];
+    if (!trimmed) return notams;
+    return notams.filter((n) => n.number.toLowerCase().includes(trimmed) || n.text.toLowerCase().includes(trimmed));
+  }, [notams, trimmed]);
+
+  const visible = showAll ? filtered : filtered.slice(0, MAX_NOTAMS_SHOWN);
 
   return (
     <>
@@ -1299,9 +1537,21 @@ function NotamSection({ icao }: { icao: string }) {
       {loading && <p className="hint">loading…</p>}
       {error && <p className="hint">Couldn't fetch NOTAMs: {error}</p>}
       {!loading && !error && notams && notams.length === 0 && <p className="hint">no current NOTAMs</p>}
+      {!loading && !error && notams && notams.length > 5 && (
+        <input
+          className="airport-search"
+          type="search"
+          placeholder="Filter NOTAMs (e.g. RWY, TWY, ILS, OBST)…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+      )}
+      {!loading && !error && notams && notams.length > 0 && filtered.length === 0 && (
+        <p className="hint">No NOTAMs match "{filter.trim()}".</p>
+      )}
       {!loading &&
         !error &&
-        notams?.slice(0, MAX_NOTAMS_SHOWN).map((n) => (
+        visible.map((n) => (
           <div key={n.id} className="notam-item">
             <div className="notam-head">
               <strong>{n.number}</strong>
@@ -1312,9 +1562,12 @@ function NotamSection({ icao }: { icao: string }) {
             <div className="raw-report">{n.text}</div>
           </div>
         ))}
-      {!loading && !error && notams && notams.length > MAX_NOTAMS_SHOWN && (
+      {!loading && !error && !showAll && filtered.length > MAX_NOTAMS_SHOWN && (
         <p className="hint">
-          Showing first {MAX_NOTAMS_SHOWN} of {notams.length}.
+          Showing first {MAX_NOTAMS_SHOWN} of {filtered.length}.{" "}
+          <button type="button" className="inline-link-button" onClick={() => setShowAll(true)}>
+            Show all
+          </button>
         </p>
       )}
     </>

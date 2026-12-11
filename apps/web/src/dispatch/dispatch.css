@@ -23,6 +23,10 @@
   flex: 0 0 auto;
 }
 
+.dispatch-form[hidden] {
+  display: none;
+}
+
 .dispatch-mode {
   display: flex;
   gap: 0.4rem;
@@ -31,6 +35,79 @@
 
 .dispatch-mode button {
   text-align: center;
+}
+
+.dispatch-mode .dispatch-collapse-btn {
+  flex: 0 0 auto;
+  width: auto;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.8rem;
+  color: #9fb3c8;
+}
+
+.dispatch-collapsed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.65rem 1.25rem;
+}
+
+.dispatch-collapsed-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.dispatch-collapsed-summary strong {
+  font-size: 0.95rem;
+}
+
+.dispatch-collapsed-actions button {
+  width: auto;
+  padding: 0.3rem 0.7rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.dispatch-prefill-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.4rem 0.6rem;
+  margin-bottom: 0.6rem;
+  background: #131a2a;
+  border: 1px solid #232c40;
+  border-radius: 6px;
+}
+
+.dispatch-prefill-bar button {
+  width: auto;
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+  background: #1d3a5f;
+  border-color: #3d7fc4;
+  white-space: nowrap;
+}
+
+.dispatch-pair-inputs {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 0.45rem;
+  align-items: end;
+}
+
+.dispatch-swap-btn {
+  width: 2.1rem;
+  height: 2.1rem;
+  margin-bottom: 0.5rem;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
 }
 
 .dispatch-form label {
@@ -181,6 +258,7 @@
 
 .dispatch-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
   margin: 0.4rem 0 0.75rem;
 }
@@ -189,7 +267,7 @@
   width: auto;
 }
 
-.dispatch-actions button:last-child {
+.dispatch-actions .dispatch-load-btn {
   background: #1d3a5f;
   border-color: #3d7fc4;
 }

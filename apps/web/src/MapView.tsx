@@ -875,8 +875,8 @@ async function loadWeatherOverlays(
  * camera position except at the moment of building a share link. */
 export interface MapViewHandle {
   getViewState: () => { chartKind: string | null; center: { lat: number; lon: number }; zoom: number };
-  /** Moves the camera, e.g. to frame a route loaded from Dispatch. */
-  flyTo: (view: { center: { lat: number; lon: number }; zoom: number }) => void;
+  /** Moves the camera, e.g. to frame a route loaded from Dispatch or jump to a searched airport. */
+  flyTo: (view: { center: { lat: number; lon: number }; zoom?: number; minZoom?: number }) => void;
 }
 
 export const MapView = forwardRef<
@@ -1016,6 +1016,29 @@ export const MapView = forwardRef<
   // by default keeps a fresh load from hitting NOAA for tiles nobody asked
   // to see.
   const [visibleRadar, setVisibleRadar] = useState(persistedView.overlays?.radar ?? false);
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layersRef = useRef<HTMLDivElement>(null);
+  const [followingAircraft, setFollowingAircraft] = useState(false);
+  const followingAircraftRef = useRef(false);
+  useEffect(() => {
+    followingAircraftRef.current = followingAircraft;
+  }, [followingAircraft]);
+
+  useEffect(() => {
+    if (!layersOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!layersRef.current?.contains(e.target as Node)) setLayersOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLayersOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [layersOpen]);
   // Persist base chart + overlay toggles whenever they change; the
   // camera is saved separately on moveend (see the mount effect). Makes
   // any reload — including the iOS Safari memory-kill this was added
@@ -1814,6 +1837,9 @@ export const MapView = forwardRef<
       }, 5 * 60 * 1000);
       void refreshVisibleAirspace(map, unmountedRef);
       void refreshVisiblePireps(map, unmountedRef);
+      map.on("dragstart", () => {
+        if (followingAircraftRef.current) setFollowingAircraft(false);
+      });
       map.on("moveend", () => {
         void refreshVisibleAirports(
           map,
@@ -1948,6 +1974,7 @@ export const MapView = forwardRef<
         butterlogMarkerRef.current.remove();
         butterlogMarkerRef.current = null;
       }
+      setFollowingAircraft(false);
       return;
     }
 
@@ -2005,6 +2032,9 @@ export const MapView = forwardRef<
       .addTo(map);
     } else {
       butterlogMarkerRef.current.setLngLat([lon, lat]);
+    }
+    if (followingAircraftRef.current) {
+      map.easeTo({ center: [lon, lat], duration: 500 });
     }
   }, [butterlogTelemetry, loaded]);
 
@@ -2074,7 +2104,6 @@ export const MapView = forwardRef<
           if (!cancelled) setRunways(detail.runways);
         })
         .catch((err: unknown) => console.warn("couldn't load runways for the map", err));
-      map.flyTo({ center: [selectedAirport.lon, selectedAirport.lat], zoom: 9, duration: 800 });
     } else {
       setRunways([]);
     }
@@ -2157,8 +2186,12 @@ export const MapView = forwardRef<
           zoom: map?.getZoom() ?? 6,
         };
       },
-      flyTo: ({ center, zoom }) => {
-        mapRef.current?.flyTo({ center: [center.lon, center.lat], zoom });
+      flyTo: ({ center, zoom, minZoom }) => {
+        const map = mapRef.current;
+        if (!map) return;
+        const targetZoom =
+          zoom !== undefined ? zoom : minZoom !== undefined ? Math.max(map.getZoom(), minZoom) : map.getZoom();
+        map.flyTo({ center: [center.lon, center.lat], zoom: targetZoom, duration: 800 });
       },
     }),
     [visibleChartKinds],
@@ -2213,68 +2246,148 @@ export const MapView = forwardRef<
       return !prev;
     });
 
+  const fitRoute = () => {
+    const map = mapRef.current;
+    if (!map || route.length === 0) return;
+    setFollowingAircraft(false);
+    if (route.length === 1) {
+      map.flyTo({ center: [route[0].lon, route[0].lat], zoom: 10, duration: 800 });
+      return;
+    }
+    const lons = route.map((p) => p.lon);
+    const lats = route.map((p) => p.lat);
+    map.fitBounds(
+      [
+        [Math.min(...lons), Math.min(...lats)],
+        [Math.max(...lons), Math.max(...lats)],
+      ],
+      { padding: 60, duration: 800 },
+    );
+  };
+
+  const toggleFollowAircraft = () => {
+    if (!butterlogTelemetry) return;
+    const next = !followingAircraft;
+    setFollowingAircraft(next);
+    if (next) {
+      const map = mapRef.current;
+      if (map) {
+        map.flyTo({
+          center: [butterlogTelemetry.lon, butterlogTelemetry.lat],
+          zoom: Math.max(map.getZoom(), 9),
+          duration: 700,
+        });
+      }
+    }
+  };
+
+  const activeChartKind = [...visibleChartKinds][0] ?? "";
+  const activeChartLabel = activeChartKind ? (CHART_KIND_LABELS[activeChartKind] ?? activeChartKind) : "No chart";
+  const activeOverlayCount = [
+    visibleAirspace,
+    visibleWeatherHazards,
+    visibleAirports,
+    visiblePireps,
+    visibleCwas,
+    visibleRadar,
+  ].filter(Boolean).length;
+
   return (
     <div className="map-view">
       <div ref={containerRef} className="map-view-canvas" />
-      <div className="chart-kind-toggle">
-        {/* One base chart series at a time — a dropdown rather than a row
-            of mutually-exclusive buttons, since there are now several
-            (Sectional/TAC/Flyway/IFR Low/IFR High/Heli). Ordered by
-            CHART_KIND_ORDER so the list reads sensibly regardless of the
-            catalog's own ordering. */}
-        <select
-          className="chart-kind-select"
-          value={[...visibleChartKinds][0] ?? ""}
-          onChange={(e) => selectChartKind(e.target.value)}
-          aria-label="Base chart"
+      <div className="map-controls-bar" ref={layersRef}>
+        <button
+          type="button"
+          className={layersOpen ? "map-ctrl-pill selected" : "map-ctrl-pill"}
+          aria-expanded={layersOpen}
+          aria-haspopup="true"
+          onClick={() => setLayersOpen((open) => !open)}
         >
-          <option value="">No chart</option>
-          {[...chartKinds]
-            .sort((a, b) => (CHART_KIND_ORDER[a] ?? 99) - (CHART_KIND_ORDER[b] ?? 99))
-            .map((kind) => (
-              <option key={kind} value={kind}>
-                {CHART_KIND_LABELS[kind] ?? kind}
-              </option>
-            ))}
-        </select>
-        {/* Independent of chart-kind loading — winds-aloft is fetched
-            eagerly on mount regardless of the chart catalog, so this
-            shouldn't wait on chartKinds the way the toggle buttons do. */}
-        <select
-          className="winds-aloft-altitude-select"
-          value={selectedAltitudeFt}
-          onChange={(e) => changeWindsAloftAltitude(Number(e.target.value))}
-          aria-label="Winds-aloft altitude"
-        >
-          {WINDS_ALOFT_LEVELS_FT.map((altitudeFt) => (
-            <option key={altitudeFt} value={altitudeFt}>
-              {altitudeFt.toLocaleString()} ft winds
-            </option>
-          ))}
-        </select>
-        {/* Unlike the chart-kind group above, these are independent
-            on/off switches, not mutually exclusive — any combination of
-            airspace/weather hazards/airports/PIREPs/CWA can be showing
-            at once. */}
-        <div className="chart-kind-toggle-divider" />
-        <button className={visibleAirspace ? "selected" : ""} onClick={toggleAirspaceVisibility}>
-          Airspace
+          <span>{activeChartLabel}</span>
+          <span className="map-ctrl-count">{activeOverlayCount}</span>
         </button>
-        <button className={visibleWeatherHazards ? "selected" : ""} onClick={toggleWeatherHazardsVisibility}>
-          AIRMET/SIGMET
-        </button>
-        <button className={visibleAirports ? "selected" : ""} onClick={toggleAirportsVisibility}>
-          Airports
-        </button>
-        <button className={visiblePireps ? "selected" : ""} onClick={togglePirepsVisibility}>
-          PIREPs
-        </button>
-        <button className={visibleCwas ? "selected" : ""} onClick={toggleCwaVisibility}>
-          CWA
-        </button>
-        <button className={visibleRadar ? "selected" : ""} onClick={toggleRadarVisibility}>
-          Radar
-        </button>
+        {route.length > 0 && (
+          <button
+            type="button"
+            className="map-ctrl-pill"
+            onClick={fitRoute}
+            title="Zoom map to fit the planned route"
+          >
+            Fit route
+          </button>
+        )}
+        {butterlogTelemetry && (
+          <button
+            type="button"
+            className={followingAircraft ? "map-ctrl-pill selected" : "map-ctrl-pill"}
+            onClick={toggleFollowAircraft}
+            title={followingAircraft ? "Following live aircraft (pan to stop)" : "Center on and follow live aircraft"}
+          >
+            {followingAircraft ? "Following" : "Locate"}
+          </button>
+        )}
+        {layersOpen && (
+          <div className="map-layers-popover" role="dialog" aria-label="Map layers">
+            <label className="map-layers-field">
+              <span>Base chart</span>
+              <select
+                className="chart-kind-select"
+                value={activeChartKind}
+                onChange={(e) => selectChartKind(e.target.value)}
+                aria-label="Base chart"
+              >
+                <option value="">No chart</option>
+                {[...chartKinds]
+                  .sort((a, b) => (CHART_KIND_ORDER[a] ?? 99) - (CHART_KIND_ORDER[b] ?? 99))
+                  .map((kind) => (
+                    <option key={kind} value={kind}>
+                      {CHART_KIND_LABELS[kind] ?? kind}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <label className="map-layers-field">
+              <span>Winds aloft</span>
+              <select
+                className="winds-aloft-altitude-select"
+                value={selectedAltitudeFt}
+                onChange={(e) => changeWindsAloftAltitude(Number(e.target.value))}
+                aria-label="Winds-aloft altitude"
+              >
+                {WINDS_ALOFT_LEVELS_FT.map((altitudeFt) => (
+                  <option key={altitudeFt} value={altitudeFt}>
+                    {altitudeFt.toLocaleString()} ft
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="map-layers-section-label">Overlays</div>
+            <div className="map-layers-grid">
+              <button type="button" className={visibleAirspace ? "selected" : ""} onClick={toggleAirspaceVisibility}>
+                Airspace
+              </button>
+              <button
+                type="button"
+                className={visibleWeatherHazards ? "selected" : ""}
+                onClick={toggleWeatherHazardsVisibility}
+              >
+                AIRMET/SIGMET
+              </button>
+              <button type="button" className={visibleAirports ? "selected" : ""} onClick={toggleAirportsVisibility}>
+                Airports
+              </button>
+              <button type="button" className={visiblePireps ? "selected" : ""} onClick={togglePirepsVisibility}>
+                PIREPs
+              </button>
+              <button type="button" className={visibleCwas ? "selected" : ""} onClick={toggleCwaVisibility}>
+                CWA
+              </button>
+              <button type="button" className={visibleRadar ? "selected" : ""} onClick={toggleRadarVisibility}>
+                Radar
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

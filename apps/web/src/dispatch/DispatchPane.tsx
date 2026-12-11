@@ -20,6 +20,7 @@ import {
   type RecentOfp,
 } from "./api";
 import type { Aircraft, AircraftDetail } from "../aircraft";
+import type { RouteState } from "../types";
 import "./dispatch.css";
 
 const LS_USER = "ff.dispatch.user";
@@ -60,9 +61,31 @@ function acdataFor(aircraft: Aircraft, detail: AircraftDetail | null) {
   };
 }
 
+/** Formats the Flight Plan's middle tokens (and SID/STAR idents, if set)
+ * into a route string Dispatch's manual route box understands. */
+export function flightPlanRouteString(route: RouteState): string {
+  const parts: string[] = [];
+  if (route.sid) parts.push(route.sid.procedureIdent);
+  for (const t of route.middleTokens) {
+    parts.push(t.kind === "point" ? t.point.ident : t.ident);
+  }
+  if (route.star) parts.push(route.star.procedureIdent);
+  return parts.join(" ");
+}
+
+export interface DispatchPrefill {
+  orig: string;
+  dest: string;
+  route?: string;
+  seq: number;
+}
+
 export function DispatchPane({
   active,
   onLoadIntoFlightPlan,
+  onOpenFlightPlan,
+  flightPlanRoute,
+  prefill,
   fleet,
   selectedAircraftId,
   selectedAircraft,
@@ -70,8 +93,14 @@ export function DispatchPane({
 }: {
   /** Whether the tab is showing — data loads on first show, not at app start. */
   active: boolean;
-  /** Loads the OFP's route into the Flight Plan tab. Resolves false if it couldn't. */
+  /** Loads the OFP's route (and cruise altitude) into the Flight Plan tab. Resolves false if it couldn't. */
   onLoadIntoFlightPlan: (ofp: Ofp) => Promise<boolean>;
+  /** Switches to the Flight Plan tab (used on wide screens after loading). */
+  onOpenFlightPlan: () => void;
+  /** The current Flight Plan route, so Dispatch can pre-fill from it in one click. */
+  flightPlanRoute: RouteState;
+  /** One-shot pre-fill triggered by "Dispatch →" from Flight Plan. */
+  prefill: DispatchPrefill | null;
   /** The signed-in pilot's aircraft, offered alongside the built-in types. */
   fleet: Aircraft[];
   /** The app-wide aircraft selection, shared with Flight Plan: picking one of
@@ -85,6 +114,13 @@ export function DispatchPane({
   const [themes, setThemes] = useState<Record<string, string>>({});
   const [setupError, setSetupError] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>("manual");
+  const [formCollapsed, setFormCollapsed] = useState(false);
+  const [orig, setOrig] = useState("");
+  const [dest, setDest] = useState("");
+  const [routeText, setRouteText] = useState("");
+  const [routeDetailsOpen, setRouteDetailsOpen] = useState(false);
+  const prefillRef = useRef(prefill);
+  prefillRef.current = prefill;
   const [username, setUsername] = useState(() => localStorage.getItem(LS_USER) ?? "");
   const [recent, setRecent] = useState<RecentOfp[]>([]);
   const [ofp, setOfp] = useState<Ofp | null>(null);
@@ -116,6 +152,18 @@ export function DispatchPane({
     if (active && !started) setStarted(true);
   }, [active, started]);
 
+  // Apply an explicit pre-fill sent from Flight Plan ("Dispatch →").
+  useEffect(() => {
+    if (!prefill) return;
+    setMode("manual");
+    setOrig(prefill.orig);
+    setDest(prefill.dest);
+    const r = prefill.route ?? "";
+    setRouteText(r);
+    if (r) setRouteDetailsOpen(true);
+    setFormCollapsed(false);
+  }, [prefill]);
+
   useEffect(() => {
     if (!started) return;
     Promise.all([fetchDispatchAircraft(), fetchThemes()])
@@ -125,7 +173,15 @@ export function DispatchPane({
       })
       .catch((e: Error) => setSetupError(e.message));
     const last = localStorage.getItem(LS_LAST);
-    if (last) fetchOfp(last).then(setOfp).catch(() => localStorage.removeItem(LS_LAST));
+    if (last) {
+      fetchOfp(last)
+        .then((o) => {
+          setOfp(o);
+          setFormCollapsed((prev) => (prefillRef.current ? prev : true));
+        })
+        .catch(() => localStorage.removeItem(LS_LAST));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [started]);
 
   const refreshRecent = (user = username) => {
@@ -141,6 +197,7 @@ export function DispatchPane({
   const show = (o: Ofp) => {
     setOfp(o);
     setLoadStatus("idle");
+    setFormCollapsed(true);
     localStorage.setItem(LS_LAST, o.params.request_id);
   };
 
@@ -207,27 +264,110 @@ export function DispatchPane({
     );
   }
 
+  const fpOrig = flightPlanRoute.departure?.ident ?? "";
+  const fpDest = flightPlanRoute.arrival?.ident ?? "";
+  const fpRouteStr = flightPlanRouteString(flightPlanRoute);
+  const canFillFromPlan =
+    (fpOrig !== "" || fpDest !== "") &&
+    (fpOrig !== orig.trim().toUpperCase() || fpDest !== dest.trim().toUpperCase() || fpRouteStr !== routeText.trim());
+  const applyFromFlightPlan = () => {
+    setOrig(fpOrig);
+    setDest(fpDest);
+    setRouteText(fpRouteStr);
+    if (fpRouteStr) setRouteDetailsOpen(true);
+  };
+  const swapOrigDest = () => {
+    setOrig(dest);
+    setDest(orig);
+  };
+
+  const isCollapsed = formCollapsed && ofp !== null && busy === null;
+
   return (
     <div className="dispatch">
-      <div className="panel dispatch-form">
+      {isCollapsed && ofp && (
+        <div className="panel dispatch-collapsed-bar">
+          <div className="dispatch-collapsed-summary">
+            <strong>
+              {ofp.origin.icao_code} → {ofp.destination.icao_code}
+            </strong>
+            <span className="hint">
+              {ofp.general.callsign} · {ofp.aircraft.name}
+            </span>
+          </div>
+          <div className="dispatch-collapsed-actions">
+            <button type="button" onClick={() => setFormCollapsed(false)}>
+              Edit / New flight
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="panel dispatch-form" hidden={isCollapsed}>
         <div className="dispatch-mode">
-          <button className={mode === "manual" ? "selected" : ""} onClick={() => setMode("manual")}>
+          <button type="button" className={mode === "manual" ? "selected" : ""} onClick={() => setMode("manual")}>
             Plan a flight
           </button>
-          <button className={mode === "auto" ? "selected" : ""} onClick={() => setMode("auto")}>
+          <button type="button" className={mode === "auto" ? "selected" : ""} onClick={() => setMode("auto")}>
             Surprise me
           </button>
+          {ofp && (
+            <button
+              type="button"
+              className="dispatch-collapse-btn"
+              onClick={() => setFormCollapsed(true)}
+              aria-label="Hide dispatch form"
+            >
+              Hide
+            </button>
+          )}
         </div>
         <AirportDatalist />
         {mode === "manual" ? (
           <form onSubmit={submitManual} autoComplete="off">
+            {canFillFromPlan && (
+              <div className="dispatch-prefill-bar">
+                <span className="hint">
+                  Flight Plan: <strong>{fpOrig || "—"} → {fpDest || "—"}</strong>
+                </span>
+                <button type="button" onClick={applyFromFlightPlan}>
+                  Use Flight Plan
+                </button>
+              </div>
+            )}
             <div className="dispatch-row">
               <Field label="Airline" name="airline" placeholder="BAW" maxLength={3} />
               <Field label="Flight #" name="fltnum" placeholder="123" maxLength={5} />
             </div>
-            <div className="dispatch-row">
-              <Field label="Departure" name="orig" placeholder="EGLL" airport required />
-              <Field label="Arrival" name="dest" placeholder="LFPG" airport required />
+            <div className="dispatch-pair-inputs">
+              <Field
+                label="Departure"
+                name="orig"
+                placeholder="EGLL"
+                airport
+                required
+                value={orig}
+                onChange={setOrig}
+              />
+              <button
+                type="button"
+                className="dispatch-swap-btn"
+                onClick={swapOrigDest}
+                disabled={!orig && !dest}
+                title="Swap departure and arrival"
+                aria-label="Swap departure and arrival"
+              >
+                ⇄
+              </button>
+              <Field
+                label="Arrival"
+                name="dest"
+                placeholder="LFPG"
+                airport
+                required
+                value={dest}
+                onChange={setDest}
+              />
             </div>
             <label>
               Aircraft
@@ -286,13 +426,15 @@ export function DispatchPane({
               </div>
               <Field label="Registration" name="reg" placeholder="G-EUYA" />
             </details>
-            <details>
-              <summary>Route</summary>
+            <details open={routeDetailsOpen} onToggle={(e) => setRouteDetailsOpen(e.currentTarget.open)}>
+              <summary>Route{routeText.trim() ? " (custom)" : ""}</summary>
               <label>
                 Route
                 <textarea
                   name="route"
                   rows={3}
+                  value={routeText}
+                  onChange={(e) => setRouteText(e.target.value)}
                   placeholder="Leave empty for a real filed route, or type e.g. MID UL612 LAMSO"
                 />
               </label>
@@ -407,6 +549,7 @@ export function DispatchPane({
             onView={setResultView}
             loadStatus={loadStatus}
             onLoadIntoPlan={loadIntoPlan}
+            onOpenFlightPlan={onOpenFlightPlan}
           />
         )}
       </div>
@@ -421,6 +564,8 @@ function Field({
   maxLength,
   required,
   airport,
+  value,
+  onChange,
 }: {
   label: string;
   name: string;
@@ -428,6 +573,8 @@ function Field({
   maxLength?: number;
   required?: boolean;
   airport?: boolean;
+  value?: string;
+  onChange?: (value: string) => void;
 }) {
   return (
     <label>
@@ -437,6 +584,8 @@ function Field({
         placeholder={placeholder}
         maxLength={maxLength}
         required={required}
+        value={value}
+        onChange={onChange ? (e) => onChange(e.currentTarget.value) : undefined}
         list={airport ? "dispatch-airports" : undefined}
         onInput={airport ? (e) => airportQuery.emit(e.currentTarget.value) : undefined}
       />
@@ -550,12 +699,14 @@ function OfpView({
   onView,
   loadStatus,
   onLoadIntoPlan,
+  onOpenFlightPlan,
 }: {
   ofp: Ofp;
   view: ResultView;
   onView: (v: ResultView) => void;
   loadStatus: "idle" | "loading" | "loaded" | "failed";
   onLoadIntoPlan: () => void;
+  onOpenFlightPlan: () => void;
 }) {
   const g = o.general;
   const t = o.times;
@@ -615,7 +766,7 @@ function OfpView({
         <code>{routeStr}</code>
         <div className="dispatch-actions">
           <CopyButton text={routeStr} />
-          <button onClick={onLoadIntoPlan} disabled={loadStatus === "loading"}>
+          <button className="dispatch-load-btn" onClick={onLoadIntoPlan} disabled={loadStatus === "loading"}>
             {loadStatus === "loading"
               ? "Loading…"
               : loadStatus === "loaded"
@@ -624,6 +775,11 @@ function OfpView({
                   ? "Couldn't load route"
                   : "Load into Flight Plan"}
           </button>
+          {loadStatus === "loaded" && (
+            <button type="button" onClick={onOpenFlightPlan}>
+              Open Flight Plan →
+            </button>
+          )}
         </div>
       </div>
       <div className="dispatch-remarks">
