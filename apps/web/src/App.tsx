@@ -111,7 +111,7 @@ export default function App() {
   // shown, which would otherwise reset the count.
   const [userWaypointCount, setUserWaypointCount] = useState(persisted.userWaypointCount ?? 0);
 
-  // Closes the share/about menu on an outside click or Escape — it has no
+  // Closes the hamburger menu on an outside click or Escape — it has no
   // other dismiss affordance since it's a plain popup, not a <dialog>.
   useEffect(() => {
     if (!menuOpen) return;
@@ -510,16 +510,10 @@ export default function App() {
           <button className={view === "plan" ? "selected" : ""} onClick={() => setView("plan")}>
             Flight Plan
           </button>
-          <button className={view === "dispatch" ? "selected" : ""} onClick={() => setView("dispatch")}>
-            Dispatch
-          </button>
-          <button className={view === "aircraft" ? "selected" : ""} onClick={() => setView("aircraft")}>
-            Aircraft
-          </button>
           <div className="menu-anchor" ref={menuRef}>
             <button
-              className="icon-button"
-              aria-label="Share and more"
+              className={view === "dispatch" || view === "aircraft" ? "icon-button selected" : "icon-button"}
+              aria-label="Menu"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
               onClick={() => setMenuOpen((open) => !open)}
@@ -528,6 +522,29 @@ export default function App() {
             </button>
             {menuOpen && (
               <div className="menu-popup" role="menu">
+                <button
+                  role="menuitem"
+                  className={view === "dispatch" ? "selected" : ""}
+                  aria-current={view === "dispatch" ? "page" : undefined}
+                  onClick={() => {
+                    setView("dispatch");
+                    setMenuOpen(false);
+                  }}
+                >
+                  Dispatch
+                </button>
+                <button
+                  role="menuitem"
+                  className={view === "aircraft" ? "selected" : ""}
+                  aria-current={view === "aircraft" ? "page" : undefined}
+                  onClick={() => {
+                    setView("aircraft");
+                    setMenuOpen(false);
+                  }}
+                >
+                  Aircraft
+                </button>
+                <div className="menu-divider" role="separator" />
                 <button role="menuitem" onClick={handleShare}>
                   {shareStatus === "copied" ? "Copied!" : "Share"}
                 </button>
