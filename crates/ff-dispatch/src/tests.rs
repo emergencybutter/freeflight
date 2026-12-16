@@ -165,6 +165,68 @@ fn surprise_picks_aircraft_first_and_fits_one_to_three_hours() {
 }
 
 #[test]
+fn surprise_airline_strictly_matches_aircraft_type() {
+    let d = db();
+    let route_has_type = |orig: &str, dest: &str, ac: &aircraft::Aircraft| -> bool {
+        d.routes_by_orig
+            .get(orig)
+            .into_iter()
+            .flat_map(|v| v.iter().map(|&i| &d.routes[i]))
+            .find(|r| r.d == dest)
+            .is_some_and(|r| !ac.eq.is_empty() && r.eq.iter().any(|e| ac.eq.contains(&e.as_str())))
+    };
+
+    // Real airline route theme must always match the aircraft's equipment list.
+    for _ in 0..40 {
+        let mut p = Params::default();
+        p.set("theme", "airline");
+        let s = fun::surprise(&p).unwrap();
+        let ac = aircraft::get(s["type"].as_str().unwrap()).unwrap();
+        let orig = s["orig"].as_str().unwrap();
+        let dest = s["dest"].as_str().unwrap();
+        assert!(!s["airline"].as_str().unwrap().is_empty(), "{s}");
+        assert!(route_has_type(orig, dest, ac), "mismatched equipment for {s}");
+    }
+
+    // Specifically test A380-800 on airline theme (with a wide enough window to include real A380 routes).
+    for _ in 0..10 {
+        let mut p = Params::default();
+        p.set("theme", "airline");
+        p.set("type", "A388");
+        p.set("maxdur", "14");
+        let s = fun::surprise(&p).unwrap();
+        let ac = aircraft::get("A388").unwrap();
+        assert!(route_has_type(s["orig"].as_str().unwrap(), s["dest"].as_str().unwrap(), ac), "{s}");
+    }
+
+    // GA aircraft should never be matched to a "real airline route".
+    let mut p = Params::default();
+    p.set("theme", "airline");
+    p.set("type", "C172");
+    assert!(fun::surprise(&p).is_err());
+
+    // Across any theme, never claim an airline operates a route for real unless the type matches.
+    for theme in ["random", "scenic", "city", "shorthop", "longhaul"] {
+        for _ in 0..10 {
+            let mut p = Params::default();
+            p.set("theme", theme);
+            p.set("type", "A388");
+            if let Ok(s) = fun::surprise(&p) {
+                let al = s["airline"].as_str().unwrap();
+                let blurb = s["blurb"].as_str().unwrap();
+                let ac = aircraft::get("A388").unwrap();
+                if !al.is_empty() || blurb.contains("operates this route for real") {
+                    assert!(
+                        route_has_type(s["orig"].as_str().unwrap(), s["dest"].as_str().unwrap(), ac),
+                        "false real-airline claim on {theme}: {s}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn acdata_builds_a_pilots_own_aircraft() {
     use crate::aircraft::{from_acdata, resolve, AcData};
     // An SR22 isn't a built-in type: light-piston defaults, figures from the record.

@@ -113,6 +113,13 @@ pub fn est_hours(ac: &Aircraft, d: f64) -> f64 {
 fn runway_ok(apt: &Airport, ac: &Aircraft, factor: f64) -> bool {
     apt.rwy.iter().any(|r| r.len >= ac.min_rwy * factor && (r.hard == 1 || !ac.is_jet()))
 }
+fn is_ga(ac: &Aircraft) -> bool {
+    ac.kind == 'P' || ["TBM9", "C208", "CL60"].contains(&ac.icao.as_ref())
+}
+fn route_matches_type(r: &CityPair, ac: &Aircraft) -> bool {
+    !is_ga(ac) && !ac.eq.is_empty() && r.eq.iter().any(|e| ac.eq.contains(&e.as_str()))
+}
+
 fn fits_aircraft(o: &Airport, d: &Airport, ac: &Aircraft, min_h: f64, max_h: f64) -> bool {
     let dist = geo::distance(o.pt(), d.pt());
     if dist > ac.range * 0.92 || dist < 40.0 || !runway_ok(o, ac, 1.0) || !runway_ok(d, ac, 0.8) {
@@ -250,43 +257,67 @@ fn surprise_theme(opts: &Params, theme: &str, ac: &Aircraft) -> Result<Value, St
     let pair = match pair {
         Some(p) => p,
         None => {
-            // Real airline route themes
-            let cands: Vec<&'static CityPair> = match fixed_orig {
-                Some(f) => db.routes_by_orig.get(&f.icao).map(|v| v.iter().map(|&i| &db.routes[i]).collect()).unwrap_or_default(),
-                // random subset for speed
-                None => (0..6000).map(|_| &db.routes[((rnd() * db.routes.len() as f64) as usize).min(db.routes.len() - 1)]).collect(),
+            let strict_airline = theme == "airline";
+            if strict_airline && (is_ga(ac) || ac.eq.is_empty()) {
+                return Err(format!("No real airline route for {}.", ac.name));
+            }
+            let has_active_airline = |r: &CityPair| {
+                r.al.iter().any(|c| db.airlines.get(c).is_some_and(|a| a.active == 1))
             };
             let mut ok: Vec<Pair> = Vec::new();
-            for r in cands {
-                let (Some(o), Some(d)) = (db.airport(&r.o), db.airport(&r.d)) else { continue };
-                if pair_fits(o, d) {
-                    ok.push(Pair { o, d, route: Some(r), blurb: None });
+            // Prefer (and for "airline", strictly require) routes this aircraft type actually flies.
+            // Scan all routes rather than a random subset so rarer widebody types (e.g. A380) are found.
+            if !is_ga(ac) && !ac.eq.is_empty() {
+                let iter: Box<dyn Iterator<Item = &'static CityPair>> = match fixed_orig {
+                    Some(f) => Box::new(
+                        db.routes_by_orig.get(&f.icao).into_iter().flat_map(|v| v.iter().map(|&i| &db.routes[i])),
+                    ),
+                    None => Box::new(db.routes.iter()),
+                };
+                for r in iter {
+                    if !route_matches_type(r, ac) {
+                        continue;
+                    }
+                    if strict_airline && !has_active_airline(r) {
+                        continue;
+                    }
+                    let (Some(o), Some(d)) = (db.airport(&r.o), db.airport(&r.d)) else { continue };
+                    if pair_fits(o, d) {
+                        ok.push(Pair { o, d, route: Some(r), blurb: None });
+                    }
+                }
+            }
+            if ok.is_empty() && !strict_airline {
+                let cands: Vec<&'static CityPair> = match fixed_orig {
+                    Some(f) => db.routes_by_orig.get(&f.icao).map(|v| v.iter().map(|&i| &db.routes[i]).collect()).unwrap_or_default(),
+                    // random subset for speed
+                    None => (0..6000).map(|_| &db.routes[((rnd() * db.routes.len() as f64) as usize).min(db.routes.len() - 1)]).collect(),
+                };
+                for r in cands {
+                    let (Some(o), Some(d)) = (db.airport(&r.o), db.airport(&r.d)) else { continue };
+                    if pair_fits(o, d) {
+                        ok.push(Pair { o, d, route: Some(r), blurb: None });
+                    }
                 }
             }
             if ok.is_empty() {
                 return Err("No suitable flight found for these constraints — try a different aircraft, theme or duration.".into());
             }
             let idx: Vec<usize> = (0..ok.len()).collect();
-            // favour big airports, and above all pairs this type really flies
             let i = weighted_pick(&idx, |&i| {
-                let x = &ok[i];
-                1.0 + if x.d.t == "L" { 1.0 } else { 0.0 }
-                    + if x.route.is_some_and(|r| r.eq.iter().any(|e| ac.eq.contains(&e.as_str()))) { 4.0 } else { 0.0 }
+                if ok[i].d.t == "L" { 2.0 } else { 1.0 }
             });
             ok.swap_remove(i)
         }
     };
 
-    // Airline: a real, active operator of the pair if known
+    // Airline: a real, active operator of the pair only when this aircraft type actually flies it
     let mut airline = String::new();
-    if let Some(r) = pair.route {
+    if let Some(r) = pair.route.filter(|r| route_matches_type(r, ac)) {
         let ops: Vec<&String> = r.al.iter().filter(|c| db.airlines.get(*c).is_some_and(|a| a.active == 1)).collect();
         if !ops.is_empty() {
             airline = pick(&ops).clone();
         }
-    }
-    if ac.kind == 'P' || ["TBM9", "C208", "CL60"].contains(&ac.icao.as_ref()) {
-        airline.clear(); // GA
     }
     let dist = geo::distance(pair.o.pt(), pair.d.pt());
     let fltnum = if dist > 2500.0 { (1.0 + rnd() * 98.0).floor() as i64 } else { (100.0 + rnd() * 1800.0).floor() as i64 }.to_string();
