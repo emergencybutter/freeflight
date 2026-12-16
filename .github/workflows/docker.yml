@@ -1,0 +1,108 @@
+name: Build Docker images
+
+on:
+  push:
+    branches:
+      - main
+      - claude/rust-aviation-app-design-l11gdo
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Which image(s) to build
+        type: choice
+        default: both
+        options:
+          - both
+          - api
+          - web
+      vite_api_base_url:
+        description: VITE_FF_API_BASE_URL baked into the web build
+        type: string
+        default: https://freeflight.butr.cc
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build-api:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'api'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/freeflight-api
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push ff-api image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=ff-api
+          cache-to: type=gha,mode=max,scope=ff-api
+
+  build-web:
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'both' || inputs.target == 'web'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/freeflight-web
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix=sha-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile.web
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          build-args: |
+            VITE_FF_API_BASE_URL=${{ inputs.vite_api_base_url || 'https://freeflight.butr.cc' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=ff-web
+          cache-to: type=gha,mode=max,scope=ff-web

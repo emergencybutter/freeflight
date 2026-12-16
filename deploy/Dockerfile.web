@@ -1,0 +1,27 @@
+# Multi-stage build for the freeflight web client (apps/web + crates/ff-wasm).
+# Build context is the workspace root.
+
+FROM rust:1-bookworm AS wasm-builder
+WORKDIR /app
+COPY rust-toolchain.toml ./
+# Install the toolchain/target declared in rust-toolchain.toml plus wasm-pack
+# before copying source so layer caching keeps rebuilds fast.
+RUN rustup show active-toolchain && cargo install --locked wasm-pack
+COPY . .
+RUN wasm-pack build --target web --out-dir /app/apps/web/src/wasm /app/crates/ff-wasm
+
+FROM node:22-bookworm-slim AS web-builder
+WORKDIR /app/apps/web
+COPY apps/web/package.json apps/web/package-lock.json ./
+RUN npm ci
+COPY apps/web/ ./
+COPY --from=wasm-builder /app/apps/web/src/wasm ./src/wasm
+ARG VITE_FF_API_BASE_URL=https://freeflight.butr.cc
+ENV VITE_FF_API_BASE_URL=$VITE_FF_API_BASE_URL
+# Invoke tsc + vite directly so npm's prebuild hook doesn't re-run wasm-pack here.
+RUN npx tsc -b && npx vite build
+
+FROM nginx:1-alpine
+COPY deploy/nginx-web.conf /etc/nginx/conf.d/default.conf
+COPY --from=web-builder /app/apps/web/dist /usr/share/nginx/html
+EXPOSE 80
