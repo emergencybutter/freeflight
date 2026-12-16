@@ -94,7 +94,7 @@ export function DispatchPane({
   /** Whether the tab is showing — data loads on first show, not at app start. */
   active: boolean;
   /** Loads the OFP's route (and cruise altitude) into the Flight Plan tab. Resolves false if it couldn't. */
-  onLoadIntoFlightPlan: (ofp: Ofp) => Promise<boolean>;
+  onLoadIntoFlightPlan: (ofp: Ofp, opts?: { navigate?: boolean }) => Promise<boolean>;
   /** Switches to the Flight Plan tab (used on wide screens after loading). */
   onOpenFlightPlan: () => void;
   /** The current Flight Plan route, so Dispatch can pre-fill from it in one click. */
@@ -126,8 +126,9 @@ export function DispatchPane({
   const [ofp, setOfp] = useState<Ofp | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [resultView, setResultView] = useState<ResultView>("summary");
+  const [resultView, setResultView] = useState<ResultView>("text");
   const [loadStatus, setLoadStatus] = useState<"idle" | "loading" | "loaded" | "failed">("idle");
+  const loadSeqRef = useRef(0);
   // "Plan a flight" aircraft: the app-wide fleet selection while there is one,
   // else the last built-in type picked here. Choosing a built-in type leaves
   // Flight Plan's aircraft alone (it plans with POH data built-ins don't have).
@@ -196,9 +197,19 @@ export function DispatchPane({
 
   const show = (o: Ofp) => {
     setOfp(o);
+    loadSeqRef.current += 1;
     setLoadStatus("idle");
     setFormCollapsed(true);
     localStorage.setItem(LS_LAST, o.params.request_id);
+  };
+
+  const loadOfpIntoPlan = async (target: Ofp, opts?: { navigate?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    setLoadStatus("loading");
+    const ok = await onLoadIntoFlightPlan(target, opts);
+    if (loadSeqRef.current === seq) {
+      setLoadStatus(ok ? "loaded" : "failed");
+    }
   };
 
   const run = async (kind: "plan" | "random", params: Record<string, string | number>, msg: string) => {
@@ -206,8 +217,11 @@ export function DispatchPane({
     setError(null);
     try {
       const u = username.trim();
-      show(await dispatchOfp(kind, u ? { ...params, username: u } : params));
+      const generated = await dispatchOfp(kind, u ? { ...params, username: u } : params);
+      show(generated);
+      setResultView("text");
       refreshRecent();
+      void loadOfpIntoPlan(generated, { navigate: false });
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -249,8 +263,7 @@ export function DispatchPane({
 
   const loadIntoPlan = async () => {
     if (!ofp) return;
-    setLoadStatus("loading");
-    setLoadStatus((await onLoadIntoFlightPlan(ofp)) ? "loaded" : "failed");
+    await loadOfpIntoPlan(ofp);
   };
 
   if (setupError) {
@@ -726,10 +739,10 @@ function OfpView({
     ["Alternate", o.alternate ? o.alternate.icao_code : "—"],
   ];
   const tabs: [ResultView, string][] = [
+    ["text", "OFP"],
     ["summary", "Fuel & weights"],
     ["navlog", "Navlog"],
     ["wx", "Weather"],
-    ["text", "OFP"],
     ["downloads", "Downloads & API"],
   ];
 

@@ -307,7 +307,7 @@ export default function App() {
   // and TOC/TOD markers work immediately. On a narrow screen the map isn't
   // beside the Dispatch tab, so go to the plan.
   const loadDispatchIntoPlan = useCallback(
-    async (ofp: Ofp) => {
+    async (ofp: Ofp, opts?: { navigate?: boolean }) => {
       const plan = readSharedPlanFromLink(ofp.files.efb);
       if (!plan) return false;
       try {
@@ -317,7 +317,7 @@ export default function App() {
         }
         setDispatchIfrSeq((n) => n + 1);
         mapViewRef.current?.flyTo(plan.map);
-        if (!isWide) setView("plan");
+        if (!isWide && opts?.navigate !== false) setView("plan");
         return true;
       } catch (err) {
         console.warn("couldn't load the dispatch route", err);
