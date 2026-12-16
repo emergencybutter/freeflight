@@ -1,0 +1,81 @@
+name: Build web static bundle
+
+on:
+  push:
+    branches:
+      - main
+      - claude/rust-aviation-app-design-l11gdo
+    paths:
+      - "apps/web/**"
+      - "crates/ff-wasm/**"
+      - "crates/ff-planning/**"
+      - "crates/ff-postflight/**"
+      - "crates/ff-core/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/web-dist.yml"
+  workflow_dispatch:
+    inputs:
+      vite_api_base_url:
+        description: VITE_FF_API_BASE_URL baked into the web build
+        type: string
+        default: https://freeflight.butr.cc
+
+permissions:
+  contents: read
+
+jobs:
+  build-dist:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo and wasm-pack
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/wasm-pack
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-web-wasm-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-web-wasm-
+
+      - name: Install wasm-pack
+        run: |
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            cargo install --locked wasm-pack
+          fi
+
+      - name: Install web dependencies
+        working-directory: apps/web
+        run: npm ci
+
+      - name: Build static bundle
+        working-directory: apps/web
+        env:
+          VITE_FF_API_BASE_URL: ${{ inputs.vite_api_base_url || 'https://freeflight.butr.cc' }}
+        run: npm run build
+
+      - name: Upload dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freeflight-web-dist
+          path: apps/web/dist/
+          if-no-files-found: error
